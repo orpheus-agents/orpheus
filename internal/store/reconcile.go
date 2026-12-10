@@ -252,7 +252,10 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 			case "compaction":
 				id := uuid.NewSHA1(r.ID, []byte(item.NativeID))
 				marker, exists := compactions[id]
-				if exists && marker.Position == *position {
+				if item.PositionUnknown {
+					position = nil
+				}
+				if exists && (position == nil || reflect.DeepEqual(marker.Position, position)) {
 					continue
 				}
 				if !exists {
@@ -262,7 +265,7 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 						CreatedAt:          time.Now().UTC().Truncate(time.Microsecond),
 					}
 				}
-				marker.Position = *position
+				marker.Position = position
 				if err := Emit(ctx, &writes, record, "compaction.updated", marker); err != nil {
 					return err
 				}

@@ -276,7 +276,7 @@ type Compaction struct {
 	ID                 uuid.UUID `json:"id"`
 	SessionID          uuid.UUID `json:"session_id"`
 	RunID              uuid.UUID `json:"run_id"`
-	Position           Position  `json:"position"`
+	Position           *Position `json:"position"`
 	RegisteredSequence string    `json:"registered_sequence"`
 	CreatedAt          time.Time `json:"created_at"`
 }

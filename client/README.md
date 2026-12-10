@@ -82,7 +82,8 @@ is passed to the agent. Use `ExternalKey` to identify a source item, and
 A completed context compaction appears as a `compaction` history item. Use
 `AsCompactionItem()` after checking its type. In the event stream and event
 pages, `compaction.updated` carries the same object. Upsert by its ID when
-its position changes. The first event's sequence and creation time stay fixed.
+its position changes. A null position means the native ordering is unknown.
+A known position survives observations that lack ordering information. The first event's sequence and creation time stay fixed.
 History filtered by `message_external_key` contains only matching messages.
 
 ## SSE

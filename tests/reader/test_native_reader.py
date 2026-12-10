@@ -59,15 +59,19 @@ class ReaderTests(unittest.TestCase):
             "timestamp": "2026-12-10T12:00:00Z",
             "payload": {"message": "private summary"},
         }
-        for notice in (
-            {"type": "context_compacted"},
-            {
-                "type": "item_completed",
-                "turn_id": "turn",
-                "item": {"id": "rpc-id", "type": "ContextCompaction"},
-            },
+        for mode, notice in (
+            ("legacy", {"type": "context_compacted"}),
+            (
+                "paginated",
+                {
+                    "type": "item_completed",
+                    "turn_id": "turn",
+                    "item": {"id": "rpc-id", "type": "ContextCompaction"},
+                },
+            ),
         ):
             records = [
+                {"type": "session_meta", "payload": {"history_mode": mode}},
                 started,
                 compacted,
                 {"type": "event_msg", "payload": notice},
@@ -78,7 +82,10 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(len(markers), 2)
             self.assertNotEqual(markers[0]["id"], markers[1]["id"])
             self.assertEqual([m["turn_id"] for m in markers], ["turn", "turn"])
-            for cut in (1, 2):
+            self.assertEqual(
+                [m["position_unknown"] for m in markers], [mode == "legacy"] * 2
+            )
+            for cut in (2, 3):
                 _, offset = self.read(records[:cut])
                 index, _ = self.read(records, mode="index", offset=offset)
                 tail, _ = self.read(records, mode="journal", offset=offset)
@@ -89,6 +96,10 @@ class ReaderTests(unittest.TestCase):
                 )
             offline, _ = self.read(records)
             self.assertEqual(offline["offset"], size)
+            self.assertEqual(
+                [i["position_unknown"] for i in offline["turns"][0]["items"]],
+                [mode == "legacy"] * 2,
+            )
             self.assertEqual(
                 {i["id"] for i in offline["turns"][0]["items"]},
                 {m["id"] for m in markers},
@@ -204,62 +215,6 @@ class ReaderTests(unittest.TestCase):
             )
         self.assertIsNone(READER.item_time({"payload": {}}))
         self.assertEqual(READER.item_time({"payload": {}}, 42), 42)
-
-    def test_legacy_recovery_counts_mirrors_and_repeated_message_occurrences(self):
-        def event(kind, **fields):
-            return {"type": "event_msg", "payload": {"type": kind, **fields}}
-
-        records = [
-            event("task_started", turn_id="t"),
-            event("user_message", message="question"),
-            event(
-                "item_completed",
-                turn_id="t",
-                item={
-                    "id": "u",
-                    "type": "UserMessage",
-                    "content": [{"text": "question"}],
-                },
-            ),
-            event("agent_message", message="again"),
-            event("agent_message", message="again"),
-            event(
-                "item_completed",
-                turn_id="t",
-                item={
-                    "id": "p",
-                    "type": "AgentMessage",
-                    "content": [{"text": "again"}],
-                },
-            ),
-            {"type": "compacted", "payload": {}},
-            event("agent_message", message="again"),
-        ]
-        offline, size = self.read(records)
-        items = offline["turns"][0]["items"]
-        self.assertEqual(
-            [i["type"] for i in items],
-            [
-                "userMessage",
-                "legacyMessageSlot",
-                "agentMessage",
-                "compaction",
-                "legacyMessageSlot",
-            ],
-        )
-        journal, _ = self.read(records, mode="journal")
-        index, _ = self.read(records, mode="index", offset=size)
-        self.assertEqual(journal["legacy"], index["legacy"])
-        self.assertEqual(
-            [i["type"] for i in journal["legacy"]],
-            [
-                "legacy_turn",
-                "user_message",
-                "agent_message",
-                "agent_message",
-                "agent_message",
-            ],
-        )
 
     def test_start_is_not_moved_by_completion_without_timing(self):
         records = [

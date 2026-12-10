@@ -23,7 +23,6 @@ type Driver struct {
 	outputs         map[string]Output
 	thread          *Thread
 	readAt          time.Time
-	legacy          legacyMessageOrders
 	orders          map[string]itemOrder
 	commands        map[string]json.RawMessage
 	indexLoaded     bool
@@ -256,9 +255,6 @@ func (d *Driver) Interrupt(ctx context.Context, thread, turn string) error {
 }
 func (d *Driver) Close() error { return d.rpc.Close() }
 func (d *Driver) normalize() harness.Snapshot {
-	for _, turn := range d.thread.Turns {
-		d.legacy.apply(turn, d.orders)
-	}
 	return Normalize(*d.thread, d.completed, d.outputs, d.limit, d.orders, d.commands)
 }
 func mergeItem(items []NativeItem, item NativeItem, replace bool) []NativeItem {
@@ -274,7 +270,7 @@ func mergeItem(items []NativeItem, item NativeItem, replace bool) []NativeItem {
 func (d *Driver) rememberCompaction(marker journalItem) {
 	turn := d.recovered[marker.TurnID]
 	turn.ID = marker.TurnID
-	turn.Items = mergeItem(turn.Items, NativeItem{ID: marker.ID, Type: "compaction"}, false)
+	turn.Items = mergeItem(turn.Items, NativeItem{ID: marker.ID, Type: "compaction", PositionUnknown: marker.PositionUnknown}, false)
 	d.recovered[turn.ID] = turn
 	d.orders[marker.ID] = itemOrder{marker.StartedAtMS, marker.Offset}
 }
@@ -293,85 +289,8 @@ func (d *Driver) mergeRecovered() {
 		}
 	}
 }
-func (d *Driver) readThread(ctx context.Context, thread string) error {
-	var out struct {
-		Thread Thread `json:"thread"`
-	}
-	if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
-		d.rpc.markDirty()
-		if e, ok := errors.AsType[*RPCError](err); ok && strings.Contains(strings.ToLower(e.NativeMessage), "not found") {
-			return harness.FailureCause("context_lost", "Harness context is unavailable.", err)
-		}
-		return err
-	}
-	// A completion read may omit a tool whose start we already observed.
-	// Retain its identity so an interrupted tool is reported as unknown.
-	if d.thread != nil {
-		for i := range out.Thread.Turns {
-			turn := &out.Thread.Turns[i]
-			previous := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == turn.ID })
-			if previous >= 0 {
-				for _, item := range d.thread.Turns[previous].Items {
-					// A cached message may only be an item/started placeholder.
-					// Its ID must not hide missing final text from journal recovery.
-					if item.Type == "agentMessage" || item.Type == "contextCompaction" {
-						continue
-					}
-					turn.Items = mergeItem(turn.Items, item, false)
-				}
-			}
-		}
-	}
-	d.thread = &out.Thread
-	d.readAt = time.Now().Add(30 * time.Second)
-	return nil
-}
-
-func (d *Driver) readJournal(ctx context.Context, path string, offset int64) (int64, bool, error) {
-	sawCompaction := false
-	for {
-		var batch journalBatch
-		if err := readNative(ctx, d.rpc.sandbox, "journal", path, offset, d.limit, &batch); err != nil {
-			d.rpc.markDirty()
-			return offset, false, err
-		}
-		previous := offset
-		offset = batch.Offset
-		for _, record := range batch.Legacy {
-			d.legacy.observe(record)
-		}
-		for _, item := range batch.Items {
-			switch item.Type {
-			case "compaction":
-				d.rememberCompaction(item)
-				sawCompaction = true
-			case "completed":
-				d.completed[item.ID] = true
-				d.journalIDs[item.ID] = true
-			case "output":
-				d.outputs[item.ID] = item.Output
-			case "order":
-				order := itemOrder{item.StartedAtMS, item.Offset}
-				if previous, exists := d.orders[item.ID]; !exists || slices.Compare(order[:], previous[:]) < 0 {
-					d.orders[item.ID] = order
-				}
-			case "command":
-				d.commands[item.ID] = item.Argv
-			}
-		}
-		if offset == previous || batch.Exhausted {
-			break
-		}
-	}
-	return offset, sawCompaction, nil
-}
-
 func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
 	snapshot, err := d.snapshot(ctx, thread, path, offset)
-	if errors.Is(err, errResponseTooLarge) {
-		d.historyOnly = true
-		snapshot, err = d.historySnapshot(ctx, thread, path)
-	}
 	if err == nil {
 		snapshot.Usage = slices.Clone(d.usage)
 	}
@@ -397,11 +316,41 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	}
 	full := d.thread == nil || dirty || !time.Now().Before(d.readAt) || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "turn/completed" })
 	if full {
-		if err := d.readThread(ctx, thread); err != nil {
+		var out struct {
+			Thread Thread `json:"thread"`
+		}
+		if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
+			d.rpc.markDirty()
+			if errors.Is(err, errResponseTooLarge) {
+				d.historyOnly = true
+				return d.historySnapshot(ctx, thread, path)
+			}
+			if e, ok := errors.AsType[*RPCError](err); ok && strings.Contains(strings.ToLower(e.NativeMessage), "not found") {
+				return harness.Snapshot{}, harness.FailureCause("context_lost", "Harness context is unavailable.", err)
+			}
 			return harness.Snapshot{}, err
 		}
+		// A completion read may omit a tool whose start we already observed.
+		// Retain its identity so an interrupted tool is reported as unknown.
+		if d.thread != nil {
+			for i := range out.Thread.Turns {
+				turn := &out.Thread.Turns[i]
+				previous := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == turn.ID })
+				if previous >= 0 {
+					for _, item := range d.thread.Turns[previous].Items {
+						// A cached message may only be an item/started placeholder.
+						// Its ID must not hide missing final text from journal recovery.
+						if item.Type == "agentMessage" || item.Type == "contextCompaction" {
+							continue
+						}
+						turn.Items = mergeItem(turn.Items, item, false)
+					}
+				}
+			}
+		}
+		d.thread = &out.Thread
+		d.readAt = time.Now().Add(30 * time.Second)
 	}
-	sawCompaction := false
 	if d.thread.Path != nil {
 		path = d.thread.Path
 	}
@@ -411,14 +360,10 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			if err := readNative(ctx, d.rpc.sandbox, "index", *path, offset, d.limit, &index); err != nil {
 				return harness.Snapshot{}, err
 			}
-			for _, item := range index.Legacy {
-				d.legacy.observe(item)
-			}
 			maps.Copy(d.orders, index.Orders)
 			maps.Copy(d.commands, index.Commands)
 			for _, marker := range index.Compactions {
 				d.rememberCompaction(marker)
-				sawCompaction = true
 			}
 			for _, id := range index.Completed {
 				d.completed[id] = true
@@ -428,27 +373,36 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 		d.indexLoaded = true
 	}
 	if path != nil && (full || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "item/completed" || n.Method == "turn/completed" })) {
-		next, compacted, err := d.readJournal(ctx, *path, offset)
-		if err != nil {
-			return harness.Snapshot{}, err
+		for {
+			var batch journalBatch
+			if err := readNative(ctx, d.rpc.sandbox, "journal", *path, offset, d.limit, &batch); err != nil {
+				d.rpc.markDirty()
+				return harness.Snapshot{}, err
+			}
+			previous := offset
+			offset = batch.Offset
+			for _, item := range batch.Items {
+				switch item.Type {
+				case "compaction":
+					d.rememberCompaction(item)
+				case "completed":
+					d.completed[item.ID] = true
+					d.journalIDs[item.ID] = true
+				case "output":
+					d.outputs[item.ID] = item.Output
+				case "order":
+					order := itemOrder{item.StartedAtMS, item.Offset}
+					if previous, exists := d.orders[item.ID]; !exists || slices.Compare(order[:], previous[:]) < 0 {
+						d.orders[item.ID] = order
+					}
+				case "command":
+					d.commands[item.ID] = item.Argv
+				}
+			}
+			if offset == previous || batch.Exhausted {
+				break
+			}
 		}
-		offset = next
-		sawCompaction = sawCompaction || compacted
-	}
-	// Read the native turn after observing the committed journal suffix.
-	// Legacy compatibility items cannot be aligned by their RPC IDs.
-	if sawCompaction {
-		if err := d.readThread(ctx, thread); err != nil {
-			return harness.Snapshot{}, err
-		}
-		// The RPC response can advance to a terminal turn. Cover that
-		// observation before the worker can finish and retire the sandbox.
-		next, _, err := d.readJournal(ctx, *path, offset)
-		if err != nil {
-			return harness.Snapshot{}, err
-		}
-		offset = next
-		full = true
 	}
 	for _, n := range notifications {
 		switch n.Method {
@@ -460,9 +414,6 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				d.rpc.markDirty()
 				continue
 			}
-			// Only thread/read supplies positional slots. Notifications can
-			// describe that same compaction using a different native ID.
-			p.Turn.Items = slices.DeleteFunc(p.Turn.Items, rpcCompactionSlot)
 			index := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == p.Turn.ID })
 			if index < 0 {
 				d.thread.Turns = append(d.thread.Turns, p.Turn)
@@ -488,9 +439,6 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 			if json.Unmarshal(n.Params, &p) != nil {
 				d.rpc.markDirty()
-				continue
-			}
-			if rpcCompactionSlot(p.Item) {
 				continue
 			}
 			if n.Method == "item/completed" {
@@ -555,7 +503,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				}
 				items := []NativeItem{}
 				for _, item := range turn.Items {
-					if item.Type != "legacyMessageSlot" && (!nativeItems[item.ID] || old[item.ID]) {
+					if !nativeItems[item.ID] || old[item.ID] {
 						items = append(items, item)
 					}
 				}

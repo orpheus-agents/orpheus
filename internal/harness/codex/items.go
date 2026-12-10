@@ -12,9 +12,10 @@ import (
 )
 
 type NativeItem struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Content []struct {
+	PositionUnknown bool   `json:"position_unknown,omitempty"`
+	ID              string `json:"id"`
+	Type            string `json:"type"`
+	Content         []struct {
 		Text string `json:"text"`
 	} `json:"content"`
 	Text             string          `json:"text"`
@@ -122,143 +123,20 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 }
 
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
-var internalKinds = []string{"reasoning", "plan", "compaction", "legacyMessageSlot", "enteredReviewMode", "exitedReviewMode"}
+var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
 
-// Legacy assigns item-N IDs to user_message and nonempty agent_message
-// events in turn order. Align their ordinals without comparing message text.
-type legacyMessageOrders struct {
-	nextOffset int64
-	turnID     string
-	byTurn     map[string]map[string][]itemOrder
-}
-
-func (l *legacyMessageOrders) observe(item journalItem) {
-	if item.Offset < l.nextOffset {
-		return
-	}
-	l.nextOffset = item.Offset + 1
-	if item.Type == "legacy_turn" {
-		l.turnID = item.TurnID
-		return
-	}
-	if l.turnID == "" {
-		return
-	}
-	if l.byTurn == nil {
-		l.byTurn = make(map[string]map[string][]itemOrder)
-	}
-	roles := l.byTurn[l.turnID]
-	if roles == nil {
-		roles = make(map[string][]itemOrder)
-		l.byTurn[l.turnID] = roles
-	}
-	kind := "userMessage"
-	if item.Type == "agent_message" {
-		kind = "agentMessage"
-	}
-	roles[kind] = append(roles[kind], itemOrder{item.StartedAtMS, item.Offset})
-}
-
-func (l *legacyMessageOrders) apply(turn NativeTurn, orders map[string]itemOrder) {
-	roles := l.byTurn[turn.ID]
-	if len(roles) == 0 || !slices.ContainsFunc(turn.Items, func(item NativeItem) bool { return item.Type == "compaction" }) {
-		return
-	}
-	seen := map[string]int{}
-	for _, item := range turn.Items {
-		sequence := roles[item.Type]
-		if len(sequence) == 0 || !strings.HasPrefix(item.ID, "item-") {
-			continue
-		}
-		i := seen[item.Type]
-		if i < len(sequence) {
-			if _, native := orders[item.ID]; !native {
-				orders[item.ID] = sequence[i]
-			}
-			seen[item.Type] = i + 1
-		}
-	}
-}
-
-func rpcCompactionSlot(item NativeItem) bool { return item.Type == "contextCompaction" }
-
-// A Legacy thread/read supplies compaction slots between compatibility
-// messages, whose synthetic IDs may not have corresponding journal times.
-// Place committed markers in those slots. A newer journal entry follows
-// the observed RPC prefix until a subsequent thread/read includes its slot.
 func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem {
 	items := make([]NativeItem, 0, len(native))
-	var markers []NativeItem
-	slotCount := 0
-	untimed := false
+	var unpositioned []NativeItem
 	for _, item := range native {
-		if rpcCompactionSlot(item) {
-			slotCount++
+		if item.Type == "compaction" && item.PositionUnknown {
+			unpositioned = append(unpositioned, item)
+			continue
+		}
+		if item.Type == "userMessage" || item.Type == "agentMessage" || slices.Contains(toolKinds, item.Type) || slices.Contains(internalKinds, item.Type) {
 			items = append(items, item)
-			continue
-		}
-		if item.Type != "userMessage" && item.Type != "agentMessage" && !slices.Contains(toolKinds, item.Type) && !slices.Contains(internalKinds, item.Type) {
-			continue
-		}
-		items = append(items, item)
-		if item.Type == "compaction" {
-			markers = append(markers, item)
-		}
-		if _, ok := orders[item.ID]; !ok {
-			untimed = true
 		}
 	}
-	if untimed && len(markers) > 0 {
-		slices.SortFunc(markers, func(a, b NativeItem) int { return strings.Compare(a.ID, b.ID) })
-		// IDs encode the fixed-width byte offset. A slot in thread/read
-		// corresponds to the next durable marker in journal order.
-		placed := markers[:min(slotCount, len(markers))]
-		lastPlaced := ""
-		if len(placed) > 0 {
-			lastPlaced = placed[len(placed)-1].ID
-		}
-		positioned := make([]NativeItem, 0, len(items))
-		suffixStart := 0
-		for _, item := range items {
-			switch item.Type {
-			case "contextCompaction":
-				if len(placed) > 0 {
-					positioned = append(positioned, placed[0])
-					suffixStart = len(positioned)
-					placed = placed[1:]
-				}
-			case "compaction":
-				if item.ID > lastPlaced {
-					positioned = append(positioned, item)
-				}
-			default:
-				positioned = append(positioned, item)
-			}
-		}
-		if slotCount >= len(markers) {
-			return positioned
-		}
-		suffix := positioned[suffixStart:]
-		// Merge the committed suffix by journal order. Untimed RPC items
-		// keep their native places, including compatibility inputs.
-		var timed []NativeItem
-		for _, item := range suffix {
-			if _, ok := orders[item.ID]; ok {
-				timed = append(timed, item)
-			}
-		}
-		slices.SortStableFunc(timed, func(a, b NativeItem) int {
-			x, y := orders[a.ID], orders[b.ID]
-			return slices.Compare(x[:], y[:])
-		})
-		for i, item := range suffix {
-			if _, ok := orders[item.ID]; ok {
-				suffix[i], timed = timed[0], timed[1:]
-			}
-		}
-		return positioned
-	}
-	items = slices.DeleteFunc(items, rpcCompactionSlot)
 	if len(orders) > 0 {
 		slices.SortStableFunc(items, func(a, b NativeItem) int {
 			at, aok := orders[a.ID]
@@ -278,7 +156,7 @@ func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem
 			return strings.Compare(a.ID, b.ID)
 		})
 	}
-	return items
+	return append(items, unpositioned...)
 }
 
 func Normalize(thread Thread, completed map[string]bool, outputs map[string]Output, limit int, orders map[string]itemOrder, commands map[string]json.RawMessage) harness.Snapshot {
@@ -310,6 +188,7 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				}
 			case "compaction":
 				projected.Type = "compaction"
+				projected.PositionUnknown = item.PositionUnknown
 			case "agentMessage":
 				if !completed[item.ID] && !status.Terminal() {
 					continue

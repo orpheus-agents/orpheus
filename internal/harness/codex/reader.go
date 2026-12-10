@@ -19,22 +19,21 @@ var readerSource string
 type itemOrder [2]int64
 
 type journalItem struct {
-	Offset      int64           `json:"offset"`
-	TurnID      string          `json:"turn_id"`
-	Type        string          `json:"type"`
-	ID          string          `json:"id"`
-	StartedAtMS int64           `json:"started_at_ms"`
-	Argv        json.RawMessage `json:"argv"`
+	PositionUnknown bool            `json:"position_unknown,omitempty"`
+	Offset          int64           `json:"offset"`
+	TurnID          string          `json:"turn_id"`
+	Type            string          `json:"type"`
+	ID              string          `json:"id"`
+	StartedAtMS     int64           `json:"started_at_ms"`
+	Argv            json.RawMessage `json:"argv"`
 	Output
 }
 type journalBatch struct {
-	Legacy    []journalItem `json:"legacy"`
 	Items     []journalItem `json:"items"`
 	Offset    int64         `json:"offset"`
 	Exhausted bool          `json:"exhausted"`
 }
 type journalIndex struct {
-	Legacy      []journalItem              `json:"legacy"`
 	Compactions []journalItem              `json:"compactions"`
 	Orders      map[string]itemOrder       `json:"orders"`
 	Commands    map[string]json.RawMessage `json:"commands"`

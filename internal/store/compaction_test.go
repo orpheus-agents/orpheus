@@ -4,6 +4,7 @@ package store
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -58,6 +59,14 @@ func TestCompletedCompactionsSurviveReplayAndPagination(t *testing.T) {
 	if len(completed) != 2 || completed[0].ID == completed[1].ID {
 		t.Fatalf("expected two distinct compactions: %+v", completed)
 	}
+	// Losing the native ordering on recovery cannot move a registered marker.
+	turn.Items[0].PositionUnknown = true
+	turn.Items[1].PositionUnknown = true
+	if err := s.Mutate(t.Context(), a.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
+		return Reconcile(t.Context(), tx, record, harness.Snapshot{Turns: []harness.Turn{turn}})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cursor, seen := "", 0
 	for {
 		page, err := s.History(t.Context(), a.SessionID, &a.RunID, 1, cursor, nil)
@@ -66,7 +75,7 @@ func TestCompletedCompactionsSurviveReplayAndPagination(t *testing.T) {
 		}
 		for _, item := range page.Items {
 			if item.Type == "compaction" {
-				if seen >= len(completed) || item.Compaction == nil || *item.Compaction != completed[seen] || item.Compaction.Position.ItemIndex != seen+1 {
+				if seen >= len(completed) || item.Compaction == nil || !reflect.DeepEqual(*item.Compaction, completed[seen]) || item.Compaction.Position.ItemIndex != seen+1 {
 					t.Fatalf("unexpected history item: %+v", item)
 				}
 				seen++
@@ -86,6 +95,7 @@ func TestCompletedCompactionsSurviveReplayAndPagination(t *testing.T) {
 	}
 	// A later snapshot inserts an earlier native item. The live client and a
 	// fresh history read must see the same position and original identity.
+	turn.Items[1].PositionUnknown = false
 	turn.Items[1].Index = 4
 	err = s.Mutate(t.Context(), a.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
 		return Reconcile(t.Context(), tx, record, harness.Snapshot{Turns: []harness.Turn{turn}})
@@ -98,9 +108,9 @@ func TestCompletedCompactionsSurviveReplayAndPagination(t *testing.T) {
 		t.Fatalf("position update: %+v, %v", updates, err)
 	}
 	expected := completed[1]
-	expected.Position.ItemIndex = 4
+	expected.Position = &session.Position{RunNumber: expected.Position.RunNumber, ItemIndex: 4}
 	var revised session.Compaction
-	if err := json.Unmarshal(updates.Items[0].Data, &revised); err != nil || revised != expected {
+	if err := json.Unmarshal(updates.Items[0].Data, &revised); err != nil || !reflect.DeepEqual(revised, expected) {
 		t.Fatalf("revised compaction: %+v, %v", revised, err)
 	}
 	fresh, err := s.History(t.Context(), a.SessionID, nil, 50, "", nil)
@@ -108,8 +118,60 @@ func TestCompletedCompactionsSurviveReplayAndPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(fresh.Items, func(item session.HistoryItem) bool {
-		return item.Compaction != nil && *item.Compaction == revised
+		return item.Compaction != nil && reflect.DeepEqual(*item.Compaction, revised)
 	}) {
 		t.Fatal("fresh history omitted the new position")
+	}
+}
+
+func TestCompactionWithoutPosition(t *testing.T) {
+	s := fixture(t)
+	a, err := s.Accept(t.Context(), request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindUsageRun(t, s, a, "turn")
+	turn := harness.Turn{NativeID: "turn", Status: session.Running, Items: []harness.Item{{Type: "compaction", NativeID: "record", PositionUnknown: true}}}
+	observe := func() {
+		t.Helper()
+		if err := s.Mutate(t.Context(), a.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
+			return Reconcile(t.Context(), tx, record, harness.Snapshot{Turns: []harness.Turn{turn}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe()
+	observe()
+	page, err := s.History(t.Context(), a.SessionID, &a.RunID, 10, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first *session.Compaction
+	for _, item := range page.Items {
+		if item.Compaction != nil {
+			if first != nil {
+				t.Fatal("duplicate marker")
+			}
+			first = item.Compaction
+		}
+	}
+	if first == nil || first.Position != nil {
+		t.Fatalf("expected unpositioned marker, got %+v", first)
+	}
+	turn.Items[0].PositionUnknown = false
+	turn.Items[0].Index = 3
+	observe()
+	turn.Items[0].PositionUnknown = true
+	observe()
+	updates, err := s.Events(t.Context(), a.SessionID, page.EventCursor, 20)
+	if err != nil || len(updates.Items) != 1 || updates.Items[0].Type != "compaction.updated" {
+		t.Fatalf("position update: %+v, %v", updates, err)
+	}
+	var revised session.Compaction
+	if err := json.Unmarshal(updates.Items[0].Data, &revised); err != nil {
+		t.Fatal(err)
+	}
+	if revised.Position == nil || revised.Position.ItemIndex != 3 || revised.ID != first.ID || revised.RegisteredSequence != first.RegisteredSequence || !revised.CreatedAt.Equal(first.CreatedAt) {
+		t.Fatalf("unexpected position update: %+v", revised)
 	}
 }

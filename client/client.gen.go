@@ -1276,9 +1276,11 @@ type CodexProfileSummary string
 
 // Compaction Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
 type Compaction struct {
-	CreatedAt          time.Time          `json:"created_at"`
-	ID                 openapi_types.UUID `json:"id"`
-	Position           Position           `json:"position"`
+	CreatedAt time.Time          `json:"created_at"`
+	ID        openapi_types.UUID `json:"id"`
+
+	// Position Native position when known. A later observation may supply a missing position.
+	Position           *Position          `json:"position"`
 	RegisteredSequence string             `json:"registered_sequence"`
 	RunID              openapi_types.UUID `json:"run_id"`
 	SessionID          openapi_types.UUID `json:"session_id"`

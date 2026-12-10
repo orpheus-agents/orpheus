@@ -903,7 +903,10 @@ components:
                     type: string
                     format: uuid
                 position:
-                    $ref: '#/components/schemas/Position'
+                    description: Native position when known. A later observation may supply a missing position.
+                    anyOf:
+                        - $ref: '#/components/schemas/Position'
+                        - type: "null"
                 registered_sequence:
                     type: string
                 created_at:

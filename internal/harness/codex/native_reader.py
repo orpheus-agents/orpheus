@@ -6,11 +6,10 @@ contain just the last stdout chunk. Keep this script compatible with Python 3.10
 """
 
 import datetime
+import functools
 import json
 import re
 import sys
-from bisect import bisect_right
-from collections import Counter, defaultdict
 
 TOOL_TYPES = {
     "CommandExecution",
@@ -273,29 +272,26 @@ def project(item):
     return out
 
 
-def legacy_order(record, offset):
-    """Legacy thread/read builds synthetic messages from compatibility events."""
-    if record.get("type") != "event_msg":
-        return None
-    payload = record["payload"]
-    kind = payload.get("type")
-    if kind == "task_started":
-        return {"type": "legacy_turn", "turn_id": payload["turn_id"], "offset": offset}
-    if kind == "user_message" or (kind == "agent_message" and payload.get("message")):
-        return {
-            "type": kind,
-            "offset": offset,
-            "started_at_ms": item_time(record, 0),
-        }
-    return None
+@functools.lru_cache(maxsize=1)
+def paginated_history(path):
+    with open(path, "rb") as f:
+        line = f.readline()
+    if not line.endswith(b"\n"):
+        return False
+    record = json.loads(line)
+    return (
+        record.get("type") == "session_meta"
+        and record.get("payload", {}).get("history_mode") == "paginated"
+    )
 
 
-def compaction(record, offset, turn):
+def compaction(path, record, offset, turn):
     # The committed replacement is common to both Codex history formats.
     # An RPC item ID can change when a Legacy thread is read again.
     return {
         "type": "compaction",
         "turn_id": turn,
+        "position_unknown": not paginated_history(path),
         "offset": offset,
         "id": f"compacted-{offset:020d}",
         "started_at_ms": item_time(record),
@@ -304,7 +300,7 @@ def compaction(record, offset, turn):
 
 def journal():
     path, offset, limit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    items, legacy = [], []
+    items = []
     exhausted = False
     size = 0
     changed = set()
@@ -317,8 +313,6 @@ def journal():
                 exhausted = True
                 break
             record = json.loads(line)
-            if order := legacy_order(record, offset):
-                legacy.append(order)
             p = record.get("payload", {})
             if record.get("type") == "event_msg" and p.get("type") == "task_started":
                 current = p["turn_id"]
@@ -333,7 +327,7 @@ def journal():
                         ):
                             current = earlier["payload"]["turn_id"]
                 if current:
-                    items.append(compaction(record, offset, current))
+                    items.append(compaction(path, record, offset, current))
             if record.get("type") == "event_msg" and p.get("type") in (
                 "item_started",
                 "item_completed",
@@ -381,29 +375,23 @@ def journal():
                 break
     if changed:
         items.extend(command_outputs(path, offset, changed, limit).values())
-    print(
-        json.dumps(
-            {"offset": offset, "items": items, "legacy": legacy, "exhausted": exhausted}
-        )
-    )
+    print(json.dumps({"offset": offset, "items": items, "exhausted": exhausted}))
 
 
 def index():
     """Read committed identity/order/argv once, without replaying tool results."""
     path, stop = sys.argv[1], int(sys.argv[2])
     orders, commands, completed = {}, {}, []
-    compactions, legacy = [], []
+    compactions = []
     current = None
     for offset, record in records_before(path, stop):
-        if order := legacy_order(record, offset):
-            legacy.append(order)
         if (
             record["type"] == "event_msg"
             and record["payload"].get("type") == "task_started"
         ):
             current = record["payload"]["turn_id"]
         if record["type"] == "compacted" and current:
-            compactions.append(compaction(record, offset, current))
+            compactions.append(compaction(path, record, offset, current))
         payload = record.get("payload", {})
         if record.get("type") != "event_msg" or payload.get("type") not in (
             "item_started",
@@ -428,43 +416,14 @@ def index():
                 "commands": commands,
                 "completed": completed,
                 "compactions": compactions,
-                "legacy": legacy,
             }
         )
     )
 
 
-def include_legacy_slots(turn, orders, messages):
-    # The compatibility copy has no item ID. Count only occurrences that
-    # are absent from lifecycle history on the same side of each compaction.
-    tid, items = turn["id"], turn["items"]
-    cuts = sorted(orders[(tid, i)] for i in items if items[i]["type"] == "compaction")
-    if not cuts or not messages:
-        return
-    lifecycle = Counter()
-    for ident, item in items.items():
-        kind = item["type"]
-        if kind == "userMessage":
-            text = "".join(part.get("text", "") for part in item.get("content", []))
-        elif kind == "agentMessage":
-            text = item["text"]
-        else:
-            continue
-        lifecycle[(bisect_right(cuts, orders[(tid, ident)]), kind, text)] += 1
-    for order, kind, text in messages:
-        key = (bisect_right(cuts, order), kind, text)
-        if lifecycle[key]:
-            lifecycle[key] -= 1
-            continue
-        ident = f"legacy-slot-{order[1]}"
-        items[ident] = {"id": ident, "type": "legacyMessageSlot"}
-        orders[(tid, ident)] = order
-
-
 def offline():
     path, offset, limit = sys.argv[1], 0, int(sys.argv[3])
     turns, orders, outputs, completed = {}, {}, {}, set()
-    legacy = defaultdict(list)
     current = None
     with open(path, "rb") as f:
         for sequence, line in enumerate(iter(f.readline, b"")):
@@ -473,10 +432,10 @@ def offline():
             record = json.loads(line)
             p = record.get("payload", {})
             if record["type"] == "compacted" and current in turns:
-                marker = compaction(record, offset, current)
+                marker = compaction(path, record, offset, current)
                 ident = marker["id"]
                 orders[(current, ident)] = (item_time(record, sequence), offset)
-                turns[current]["items"][ident] = {"id": ident, "type": "compaction"}
+                turns[current]["items"][ident] = marker
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
                 kind = p.get("type")
@@ -484,18 +443,6 @@ def offline():
                     current = tid
                     turns.setdefault(
                         tid, {"id": tid, "status": "inProgress", "items": {}}
-                    )
-                elif tid in turns and (
-                    kind == "user_message"
-                    or (kind == "agent_message" and p.get("message"))
-                ):
-                    role = "userMessage" if kind == "user_message" else "agentMessage"
-                    legacy[tid].append(
-                        (
-                            (item_time(record, sequence), offset),
-                            role,
-                            p.get("message", ""),
-                        )
                     )
                 elif kind in ("item_started", "item_completed") and tid in turns:
                     item = p["item"]
@@ -519,7 +466,6 @@ def offline():
                     )
             offset = f.tell()
     for tid, turn in turns.items():
-        include_legacy_slots(turn, orders, legacy[tid])
         turn["items"] = sorted(
             turn["items"].values(), key=lambda i: orders[(tid, i["id"])]
         )

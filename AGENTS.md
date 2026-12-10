@@ -18,7 +18,7 @@ Read [README.md](README.md).
 * Run `make fix gofix check` after completing the implementation.
 
 # Harness history
-* Live snapshots, reconnects and journal replay must converge on the same item identities and native positions. Read durable records through the terminal observation before releasing the sandbox. Test records committed between an RPC response and a journal scan.
+* Identify compactions by their committed native records. Preserve a known position when a later snapshot cannot establish the index.
 
 # Database and migrations
 * Use sqlc for database queries and Goose for migrations.
