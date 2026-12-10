@@ -174,7 +174,7 @@ func TestLegacySnapshotWithCompactionAfterCachedThreadRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := live.Turns[0].Items
-	if *reads != 1 || len(items) != 3 || items[0].NativeID != "input" || items[1].NativeID != "progress" || items[2].Type != "compaction" || items[2].Index != 2 {
+	if *reads != 2 || len(items) != 3 || items[0].NativeID != "input" || items[1].NativeID != "progress" || items[2].Type != "compaction" || items[2].Index != 2 {
 		t.Fatalf("cached RPC prefix and newer journal: %+v (reads %d)", items, *reads)
 	}
 	thread.Turns[0].Items = append(thread.Turns[0].Items, NativeItem{ID: "rpc-slot", Type: "contextCompaction"}, NativeItem{ID: "answer", Type: "agentMessage"})
@@ -221,7 +221,7 @@ func TestLegacySnapshotsDoNotDuplicateCompactionNotificationSlots(t *testing.T) 
 			t.Fatal(err)
 		}
 		next := second.Turns[0].Items
-		if *reads != 1 || len(next) != 4 || next[1].NativeID != items[1].NativeID || next[2].NativeID != "progress" || next[3].Type != "compaction" || next[3].NativeID == next[1].NativeID {
+		if *reads != 3 || len(next) != 4 || next[1].NativeID != items[1].NativeID || next[2].NativeID != "progress" || next[3].Type != "compaction" || next[3].NativeID == next[1].NativeID {
 			t.Fatalf("slot %t, reads %d: %+v", hasSlot, *reads, next)
 		}
 		thread.Turns[0].Items = []NativeItem{
@@ -235,6 +235,41 @@ func TestLegacySnapshotsDoNotDuplicateCompactionNotificationSlots(t *testing.T) 
 		}
 		if !reflect.DeepEqual(identities(second), identities(refreshed)) {
 			t.Fatalf("slot %t: refreshed positions differ: %v vs %v", hasSlot, identities(refreshed), identities(second))
+		}
+	}
+}
+
+func TestSnapshotWithCompactionAndLaterMessageInOneDrain(t *testing.T) {
+	prefix := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
+	suffix := `{"type":"compacted","timestamp":"2026-12-10T12:00:00Z","payload":{}}
+{"type":"event_msg","timestamp":"2026-12-10T12:00:00Z","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"AgentMessage","id":"after","content":[{"text":"after"}]}}}
+`
+	for _, hasSlot := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "rollout.jsonl")
+		if err := os.WriteFile(path, []byte(prefix), 0600); err != nil {
+			t.Fatal(err)
+		}
+		thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "inProgress", Items: []NativeItem{{ID: "input", Type: "userMessage"}}}}}
+		d, _, reads := fixtureDriver(t, &thread)
+		first, err := d.Snapshot(t.Context(), thread.ID, &path, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasSlot {
+			thread.Turns[0].Items = append(thread.Turns[0].Items, NativeItem{ID: "synthetic-slot", Type: "contextCompaction"}, NativeItem{ID: "after", Type: "agentMessage"})
+		}
+		if err := os.WriteFile(path, []byte(prefix+suffix), 0600); err != nil {
+			t.Fatal(err)
+		}
+		d.rpc.receive(t.Context(), []byte(`{"method":"item/completed","params":{"turnId":"turn","item":{"id":"live-slot","type":"contextCompaction"}}}`))
+		d.rpc.receive(t.Context(), []byte(`{"method":"item/completed","params":{"turnId":"turn","item":{"id":"after","type":"agentMessage","text":"after"}}}`))
+		snapshot, err := d.Snapshot(t.Context(), thread.ID, &path, first.Offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := snapshot.Turns[0].Items
+		if *reads != 2 || len(items) != 3 || items[0].NativeID != "input" || items[1].Type != "compaction" || items[2].NativeID != "after" {
+			t.Fatalf("slot %t, reads %d: %+v", hasSlot, *reads, items)
 		}
 	}
 }

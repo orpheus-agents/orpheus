@@ -289,8 +289,46 @@ func (d *Driver) mergeRecovered() {
 		}
 	}
 }
+func (d *Driver) readThread(ctx context.Context, thread string) error {
+	var out struct {
+		Thread Thread `json:"thread"`
+	}
+	if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
+		d.rpc.markDirty()
+		if e, ok := errors.AsType[*RPCError](err); ok && strings.Contains(strings.ToLower(e.NativeMessage), "not found") {
+			return harness.FailureCause("context_lost", "Harness context is unavailable.", err)
+		}
+		return err
+	}
+	// A completion read may omit a tool whose start we already observed.
+	// Retain its identity so an interrupted tool is reported as unknown.
+	if d.thread != nil {
+		for i := range out.Thread.Turns {
+			turn := &out.Thread.Turns[i]
+			previous := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == turn.ID })
+			if previous >= 0 {
+				for _, item := range d.thread.Turns[previous].Items {
+					// A cached message may only be an item/started placeholder.
+					// Its ID must not hide missing final text from journal recovery.
+					if item.Type == "agentMessage" || item.Type == "contextCompaction" {
+						continue
+					}
+					turn.Items = mergeItem(turn.Items, item, false)
+				}
+			}
+		}
+	}
+	d.thread = &out.Thread
+	d.readAt = time.Now().Add(30 * time.Second)
+	return nil
+}
+
 func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
 	snapshot, err := d.snapshot(ctx, thread, path, offset)
+	if errors.Is(err, errResponseTooLarge) {
+		d.historyOnly = true
+		snapshot, err = d.historySnapshot(ctx, thread, path)
+	}
 	if err == nil {
 		snapshot.Usage = slices.Clone(d.usage)
 	}
@@ -316,41 +354,11 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	}
 	full := d.thread == nil || dirty || !time.Now().Before(d.readAt) || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "turn/completed" })
 	if full {
-		var out struct {
-			Thread Thread `json:"thread"`
-		}
-		if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
-			d.rpc.markDirty()
-			if errors.Is(err, errResponseTooLarge) {
-				d.historyOnly = true
-				return d.historySnapshot(ctx, thread, path)
-			}
-			if e, ok := errors.AsType[*RPCError](err); ok && strings.Contains(strings.ToLower(e.NativeMessage), "not found") {
-				return harness.Snapshot{}, harness.FailureCause("context_lost", "Harness context is unavailable.", err)
-			}
+		if err := d.readThread(ctx, thread); err != nil {
 			return harness.Snapshot{}, err
 		}
-		// A completion read may omit a tool whose start we already observed.
-		// Retain its identity so an interrupted tool is reported as unknown.
-		if d.thread != nil {
-			for i := range out.Thread.Turns {
-				turn := &out.Thread.Turns[i]
-				previous := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == turn.ID })
-				if previous >= 0 {
-					for _, item := range d.thread.Turns[previous].Items {
-						// A cached message may only be an item/started placeholder.
-						// Its ID must not hide missing final text from journal recovery.
-						if item.Type == "agentMessage" || item.Type == "contextCompaction" {
-							continue
-						}
-						turn.Items = mergeItem(turn.Items, item, false)
-					}
-				}
-			}
-		}
-		d.thread = &out.Thread
-		d.readAt = time.Now().Add(30 * time.Second)
 	}
+	sawCompaction := false
 	if d.thread.Path != nil {
 		path = d.thread.Path
 	}
@@ -364,6 +372,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			maps.Copy(d.commands, index.Commands)
 			for _, marker := range index.Compactions {
 				d.rememberCompaction(marker)
+				sawCompaction = true
 			}
 			for _, id := range index.Completed {
 				d.completed[id] = true
@@ -385,6 +394,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				switch item.Type {
 				case "compaction":
 					d.rememberCompaction(item)
+					sawCompaction = true
 				case "completed":
 					d.completed[item.ID] = true
 					d.journalIDs[item.ID] = true
@@ -403,6 +413,14 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				break
 			}
 		}
+	}
+	// Read the native turn after observing the committed journal suffix.
+	// Legacy compatibility items cannot be aligned by their RPC IDs.
+	if sawCompaction {
+		if err := d.readThread(ctx, thread); err != nil {
+			return harness.Snapshot{}, err
+		}
+		full = true
 	}
 	for _, n := range notifications {
 		switch n.Method {

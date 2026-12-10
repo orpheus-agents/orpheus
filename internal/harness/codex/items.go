@@ -162,11 +162,13 @@ func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem
 			lastPlaced = placed[len(placed)-1].ID
 		}
 		positioned := make([]NativeItem, 0, len(items))
+		suffixStart := 0
 		for _, item := range items {
 			switch item.Type {
 			case "contextCompaction":
 				if len(placed) > 0 {
 					positioned = append(positioned, placed[0])
+					suffixStart = len(positioned)
 					placed = placed[1:]
 				}
 			case "compaction":
@@ -175,6 +177,27 @@ func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem
 				}
 			default:
 				positioned = append(positioned, item)
+			}
+		}
+		if slotCount >= len(markers) {
+			return positioned
+		}
+		suffix := positioned[suffixStart:]
+		// Merge the committed suffix by journal order. Untimed RPC items
+		// keep their native places, including compatibility inputs.
+		var timed []NativeItem
+		for _, item := range suffix {
+			if _, ok := orders[item.ID]; ok {
+				timed = append(timed, item)
+			}
+		}
+		slices.SortStableFunc(timed, func(a, b NativeItem) int {
+			x, y := orders[a.ID], orders[b.ID]
+			return slices.Compare(x[:], y[:])
+		})
+		for i, item := range suffix {
+			if _, ok := orders[item.ID]; ok {
+				suffix[i], timed = timed[0], timed[1:]
 			}
 		}
 		return positioned
