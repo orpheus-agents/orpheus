@@ -25,3 +25,8 @@ ORDER BY delivery_number, registered_sequence;
 SELECT t.*
 FROM tool_calls t
 WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: LatestCompactions :many
+SELECT DISTINCT ON (data->>'id') data FROM session_events
+WHERE session_id = $1 AND type = 'compaction.updated'
+ORDER BY data->>'id', sequence DESC;

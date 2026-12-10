@@ -337,3 +337,15 @@ func TestPlatformDeliveryRejectionIsDefinitive(t *testing.T) {
 		t.Fatal("definitive delivery rejection became uncertain", err)
 	}
 }
+
+func TestOnlyCompletedCompactionsEnterHistory(t *testing.T) {
+	thread := Thread{Turns: []NativeTurn{{ID: "turn", Status: "completed", Items: []NativeItem{
+		{ID: "cancelled", Type: "contextCompaction"},
+		{ID: "compacted-901", Type: "compaction"},
+	}}}}
+	result := Normalize(thread, nil, nil, 1024, nil, nil)
+	items := result.Turns[0].Items
+	if len(items) != 1 || items[0].Type != "compaction" || items[0].NativeID != "compacted-901" || items[0].Index != 0 {
+		t.Fatal(items)
+	}
+}

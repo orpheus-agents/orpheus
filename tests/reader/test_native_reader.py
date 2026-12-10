@@ -49,6 +49,52 @@ class ReaderTests(unittest.TestCase):
             if mode != "index":
                 self.assertEqual(data["offset"], size)
 
+    def test_compaction_identity_survives_reconnect_in_both_history_formats(self):
+        started = {
+            "type": "event_msg",
+            "payload": {"type": "task_started", "turn_id": "turn"},
+        }
+        compacted = {
+            "type": "compacted",
+            "timestamp": "2026-12-10T12:00:00Z",
+            "payload": {"message": "private summary"},
+        }
+        for notice in (
+            {"type": "context_compacted"},
+            {
+                "type": "item_completed",
+                "turn_id": "turn",
+                "item": {"id": "rpc-id", "type": "ContextCompaction"},
+            },
+        ):
+            records = [
+                started,
+                compacted,
+                {"type": "event_msg", "payload": notice},
+                compacted,
+            ]
+            live, size = self.read(records, mode="journal")
+            markers = [m for m in live["items"] if m["type"] == "compaction"]
+            self.assertEqual(len(markers), 2)
+            self.assertNotEqual(markers[0]["id"], markers[1]["id"])
+            self.assertEqual([m["turn_id"] for m in markers], ["turn", "turn"])
+            for cut in (1, 2):
+                _, offset = self.read(records[:cut])
+                index, _ = self.read(records, mode="index", offset=offset)
+                tail, _ = self.read(records, mode="journal", offset=offset)
+                self.assertEqual(
+                    index["compactions"]
+                    + [m for m in tail["items"] if m["type"] == "compaction"],
+                    markers,
+                )
+            offline, _ = self.read(records)
+            self.assertEqual(offline["offset"], size)
+            self.assertEqual(
+                {i["id"] for i in offline["turns"][0]["items"]},
+                {m["id"] for m in markers},
+            )
+            self.assertNotIn("private summary", json.dumps(markers))
+
     def test_captured_streamed_output(self):
         data, _ = self.read(self.fixture("codex-streamed-output.json")["records"])
         text = "".join(o["result"].get("text", "") for o in data["outputs"].values())

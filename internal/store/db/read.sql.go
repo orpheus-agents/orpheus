@@ -48,7 +48,7 @@ func (q *Queries) HarnessEnvironmentForRuns(ctx context.Context, runIds []uuid.U
 const history = `-- name: History :many
 WITH objects AS (
    SELECT DISTINCT ON(type, data->>'id') type, data FROM session_events
-   WHERE session_events.session_id = $7 AND sequence<=$8::bigint AND type IN ('message.updated', 'tool_call.updated')
+   WHERE session_events.session_id = $7 AND sequence<=$8::bigint AND type IN ('message.updated', 'tool_call.updated', 'compaction.updated')
    ORDER BY type, data->>'id', sequence DESC
   ), positioned AS (
    SELECT objects.type, objects.data, runs.number AS rn,

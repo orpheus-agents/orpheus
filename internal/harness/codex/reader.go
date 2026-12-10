@@ -16,6 +16,7 @@ import (
 var readerSource string
 
 type journalItem struct {
+	TurnID      string          `json:"turn_id"`
 	Type        string          `json:"type"`
 	ID          string          `json:"id"`
 	StartedAtMS int64           `json:"started_at_ms"`
@@ -28,9 +29,10 @@ type journalBatch struct {
 	Exhausted bool          `json:"exhausted"`
 }
 type journalIndex struct {
-	Orders    map[string]int64           `json:"orders"`
-	Commands  map[string]json.RawMessage `json:"commands"`
-	Completed []string                   `json:"completed"`
+	Compactions []journalItem              `json:"compactions"`
+	Orders      map[string]int64           `json:"orders"`
+	Commands    map[string]json.RawMessage `json:"commands"`
+	Completed   []string                   `json:"completed"`
 }
 type offlineHistory struct {
 	Thread

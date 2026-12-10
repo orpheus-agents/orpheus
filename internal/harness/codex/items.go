@@ -122,7 +122,7 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 }
 
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
-var internalKinds = []string{"reasoning", "plan", "contextCompaction", "enteredReviewMode", "exitedReviewMode"}
+var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
 
 func Normalize(thread Thread, completed map[string]bool, outputs map[string]Output, limit int, orders map[string]int64, commands map[string]json.RawMessage) harness.Snapshot {
 	snapshot := harness.Snapshot{Turns: []harness.Turn{}}
@@ -178,6 +178,8 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				for _, part := range item.Content {
 					projected.Text += part.Text
 				}
+			case "compaction":
+				projected.Type = "compaction"
 			case "agentMessage":
 				if !completed[item.ID] && !status.Terminal() {
 					continue

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -303,6 +304,15 @@ func TestLiveOpenCodeDeliveryAndHistory(t *testing.T) {
 	run(comp, "COMPACT_OK")
 	if !gate("compacted") {
 		t.Fatal("model never received a compaction request")
+	}
+	compacted, err := s.History(ctx, a.SessionID, &comp, 100, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(compacted.Items, func(item session.HistoryItem) bool {
+		return item.Type == "compaction" && item.Compaction != nil && item.Compaction.RunID == comp
+	}) {
+		t.Fatal("completed compaction missing from run history")
 	}
 	old, err := s.History(ctx, a.SessionID, &a.RunID, 100, "", nil)
 	if err != nil || len(old.Items) != len(history.Items) {

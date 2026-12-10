@@ -267,6 +267,14 @@ func mergeItem(items []NativeItem, item NativeItem, replace bool) []NativeItem {
 	}
 	return items
 }
+func (d *Driver) rememberCompaction(marker journalItem) {
+	turn := d.recovered[marker.TurnID]
+	turn.ID = marker.TurnID
+	turn.Items = mergeItem(turn.Items, NativeItem{ID: marker.ID, Type: "compaction"}, false)
+	d.recovered[turn.ID] = turn
+	d.orders[marker.ID] = marker.StartedAtMS
+}
+
 func (d *Driver) mergeRecovered() {
 	for id, recovered := range d.recovered {
 		index := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == id })
@@ -354,6 +362,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 			maps.Copy(d.orders, index.Orders)
 			maps.Copy(d.commands, index.Commands)
+			for _, marker := range index.Compactions {
+				d.rememberCompaction(marker)
+			}
 			for _, id := range index.Completed {
 				d.completed[id] = true
 				d.journalIDs[id] = true
@@ -372,6 +383,8 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			offset = batch.Offset
 			for _, item := range batch.Items {
 				switch item.Type {
+				case "compaction":
+					d.rememberCompaction(item)
 				case "completed":
 					d.completed[item.ID] = true
 					d.journalIDs[item.ID] = true

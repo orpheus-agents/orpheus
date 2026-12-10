@@ -190,6 +190,36 @@ func (e CodexProfileSummary) Valid() bool {
 	}
 }
 
+// Defines values for CompactionEventType.
+const (
+	CompactionUpdated CompactionEventType = "compaction.updated"
+)
+
+// Valid indicates whether the value is a known member of the CompactionEventType enum.
+func (e CompactionEventType) Valid() bool {
+	switch e {
+	case CompactionUpdated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CompactionItemType.
+const (
+	CompactionItemTypeCompaction CompactionItemType = "compaction"
+)
+
+// Valid indicates whether the value is a known member of the CompactionItemType enum.
+func (e CompactionItemType) Valid() bool {
+	switch e {
+	case CompactionItemTypeCompaction:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ErrorPhase.
 const (
 	ErrorPhaseExecution    ErrorPhase = "execution"
@@ -1244,6 +1274,40 @@ type CodexProfilePersonality string
 // CodexProfileSummary defines model for CodexProfile.Summary.
 type CodexProfileSummary string
 
+// Compaction Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
+type Compaction struct {
+	CreatedAt          time.Time          `json:"created_at"`
+	ID                 openapi_types.UUID `json:"id"`
+	Position           Position           `json:"position"`
+	RegisteredSequence string             `json:"registered_sequence"`
+	RunID              openapi_types.UUID `json:"run_id"`
+	SessionID          openapi_types.UUID `json:"session_id"`
+}
+
+// CompactionEvent defines model for CompactionEvent.
+type CompactionEvent struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// Data Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
+	Data      Compaction          `json:"data"`
+	ID        string              `json:"id"`
+	SessionID openapi_types.UUID  `json:"session_id"`
+	Type      CompactionEventType `json:"type"`
+}
+
+// CompactionEventType defines model for CompactionEvent.Type.
+type CompactionEventType string
+
+// CompactionItem defines model for CompactionItem.
+type CompactionItem struct {
+	// Compaction Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
+	Compaction Compaction         `json:"compaction"`
+	Type       CompactionItemType `json:"type"`
+}
+
+// CompactionItemType defines model for CompactionItem.Type.
+type CompactionItemType string
+
 // Configuration defines model for Configuration.
 type Configuration struct {
 	Agent   AgentConfiguration   `json:"agent"`
@@ -2284,6 +2348,40 @@ func (t *Event) MergeRunEvent(v RunEvent) error {
 	return err
 }
 
+// AsCompactionEvent returns the union data inside the Event as a CompactionEvent
+func (t Event) AsCompactionEvent() (CompactionEvent, error) {
+	var body CompactionEvent
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCompactionEvent overwrites any union data inside the Event as the provided CompactionEvent
+func (t *Event) FromCompactionEvent(v CompactionEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"compaction.updated"}`))
+	t.union = b
+	return err
+}
+
+// MergeCompactionEvent performs a merge with any union data inside the Event, using the provided CompactionEvent
+func (t *Event) MergeCompactionEvent(v CompactionEvent) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"compaction.updated"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsMessageEvent returns the union data inside the Event as a MessageEvent
 func (t Event) AsMessageEvent() (MessageEvent, error) {
 	var body MessageEvent
@@ -2400,6 +2498,8 @@ func (t Event) ValueByDiscriminator() (interface{}, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "compaction.updated":
+		return t.AsCompactionEvent()
 	case "message.updated":
 		return t.AsMessageEvent()
 	case "run.updated":
@@ -2420,6 +2520,40 @@ func (t Event) MarshalJSON() ([]byte, error) {
 
 func (t *Event) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsCompactionItem returns the union data inside the HistoryPage_Items_Item as a CompactionItem
+func (t HistoryPage_Items_Item) AsCompactionItem() (CompactionItem, error) {
+	var body CompactionItem
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromCompactionItem overwrites any union data inside the HistoryPage_Items_Item as the provided CompactionItem
+func (t *HistoryPage_Items_Item) FromCompactionItem(v CompactionItem) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"compaction"}`))
+	t.union = b
+	return err
+}
+
+// MergeCompactionItem performs a merge with any union data inside the HistoryPage_Items_Item, using the provided CompactionItem
+func (t *HistoryPage_Items_Item) MergeCompactionItem(v CompactionItem) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"compaction"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
 	return err
 }
 
@@ -2505,6 +2639,8 @@ func (t HistoryPage_Items_Item) ValueByDiscriminator() (interface{}, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "compaction":
+		return t.AsCompactionItem()
 	case "message":
 		return t.AsMessageItem()
 	case "tool_call":

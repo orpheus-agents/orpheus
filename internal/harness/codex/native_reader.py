@@ -25,7 +25,6 @@ ITEM_TYPES = TOOL_TYPES | {
     "AgentMessage",
     "Reasoning",
     "Plan",
-    "ContextCompaction",
     "EnteredReviewMode",
     "ExitedReviewMode",
 }
@@ -115,7 +114,7 @@ def records_before(path, stop):
             line = stream.readline()
             if not line or not line.endswith(b"\n"):
                 break
-            yield json.loads(line)
+            yield stream.tell() - len(line), json.loads(line)
 
 
 def command_outputs(path, stop, changed, limit):
@@ -128,7 +127,7 @@ def command_outputs(path, stop, changed, limit):
     """
     commands, processes, polls = set(), {}, {}
     current = None
-    for record in records_before(path, stop):
+    for _, record in records_before(path, stop):
         p = record.get("payload", {})
         if record.get("type") == "event_msg":
             if p.get("type") == "task_started":
@@ -170,7 +169,7 @@ def command_outputs(path, stop, changed, limit):
     if not targets:
         return {}
     buffers = {}
-    for record in records_before(path, stop):
+    for _, record in records_before(path, stop):
         p = record.get("payload", {})
         if record.get("type") != "response_item" or p.get("type") not in (
             "function_call_output",
@@ -272,12 +271,24 @@ def project(item):
     return out
 
 
+def compaction(record, offset, turn):
+    # The committed replacement is common to both Codex history formats.
+    # An RPC item ID can change when a Legacy thread is read again.
+    return {
+        "type": "compaction",
+        "turn_id": turn,
+        "id": f"compacted-{offset}",
+        "started_at_ms": item_time(record),
+    }
+
+
 def journal():
     path, offset, limit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     items = []
     exhausted = False
     size = 0
     changed = set()
+    current = None
     with open(path, "rb") as f:
         f.seek(offset)
         for _ in range(128):
@@ -287,6 +298,20 @@ def journal():
                 break
             record = json.loads(line)
             p = record.get("payload", {})
+            if record.get("type") == "event_msg" and p.get("type") == "task_started":
+                current = p["turn_id"]
+            if record.get("type") == "compacted":
+                # A batch may start inside the turn. Recover its owner only
+                # when a compacted record actually crosses that boundary.
+                if current is None:
+                    for _, earlier in records_before(path, offset):
+                        if (
+                            earlier["type"] == "event_msg"
+                            and earlier["payload"].get("type") == "task_started"
+                        ):
+                            current = earlier["payload"]["turn_id"]
+                if current:
+                    items.append(compaction(record, offset, current))
             if record.get("type") == "event_msg" and p.get("type") in (
                 "item_started",
                 "item_completed",
@@ -340,7 +365,16 @@ def index():
     """Read committed identity/order/argv once, without replaying tool results."""
     path, stop = sys.argv[1], int(sys.argv[2])
     orders, commands, completed = {}, {}, []
-    for record in records_before(path, stop):
+    compactions = []
+    current = None
+    for offset, record in records_before(path, stop):
+        if (
+            record["type"] == "event_msg"
+            and record["payload"].get("type") == "task_started"
+        ):
+            current = record["payload"]["turn_id"]
+        if record["type"] == "compacted" and current:
+            compactions.append(compaction(record, offset, current))
         payload = record.get("payload", {})
         if record.get("type") != "event_msg" or payload.get("type") not in (
             "item_started",
@@ -357,7 +391,16 @@ def index():
             completed.append(item["id"])
         if item["type"] == "CommandExecution":
             commands[item["id"]] = item["command"]
-    print(json.dumps({"orders": orders, "commands": commands, "completed": completed}))
+    print(
+        json.dumps(
+            {
+                "orders": orders,
+                "commands": commands,
+                "completed": completed,
+                "compactions": compactions,
+            }
+        )
+    )
 
 
 def offline():
@@ -370,6 +413,11 @@ def offline():
                 break
             record = json.loads(line)
             p = record.get("payload", {})
+            if record["type"] == "compacted" and current in turns:
+                marker = compaction(record, offset, current)
+                ident = marker["id"]
+                orders[(current, ident)] = (item_time(record, sequence), ident)
+                turns[current]["items"][ident] = {"id": ident, "type": "compaction"}
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
                 kind = p.get("type")

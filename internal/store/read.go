@@ -362,11 +362,16 @@ func (s *Store) History(ctx context.Context, sid uuid.UUID, rid *uuid.UUID, limi
 				break
 			}
 			item := session.HistoryItem{}
-			if kind == "message.updated" {
+			switch kind {
+			case "message.updated":
 				item.Type = "message"
 				item.Message = new(session.Message)
 				err = json.Unmarshal(raw, item.Message)
-			} else {
+			case "compaction.updated":
+				item.Type = "compaction"
+				item.Compaction = new(session.Compaction)
+				err = json.Unmarshal(raw, item.Compaction)
+			case "tool_call.updated":
 				item.Type = "tool_call"
 				item.ToolCall = new(session.ToolCall)
 				err = json.Unmarshal(raw, item.ToolCall)
