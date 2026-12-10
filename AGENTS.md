@@ -17,10 +17,14 @@ Read [README.md](README.md).
 * API-first workflow: spec, `make generate`, implementation, tests.
 * Run `make fix gofix check` after completing the implementation.
 
+# Harness history
+* Identify compactions by their committed native records. Preserve a known position when a later snapshot cannot establish the index.
+
 # Database and migrations
 * Use sqlc for database queries and Goose for migrations.
 * Edit SQL in `internal/store/queries/`, then run `make generate`; do not edit `internal/store/db/` by hand.
 * Keep data changes and DDL operations in separate migrations.
+* On live tables, build indexes concurrently in a separate nontransactional Goose migration. Add replacement CHECK constraints with `NOT VALID`, validate under the weaker lock, then drop the old constraint in a short catalog change.
 * Test new migrations in both directions against the test database.
 
 # Docs

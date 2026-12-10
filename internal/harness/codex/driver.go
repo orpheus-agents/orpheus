@@ -23,7 +23,7 @@ type Driver struct {
 	outputs         map[string]Output
 	thread          *Thread
 	readAt          time.Time
-	orders          map[string]int64
+	orders          map[string]itemOrder
 	commands        map[string]json.RawMessage
 	indexLoaded     bool
 	journalIDs      map[string]bool
@@ -34,7 +34,7 @@ type Driver struct {
 }
 
 func New(s harness.Sandbox, timeout time.Duration, limit int, redactor *diagnostic.Redactor) *Driver {
-	return &Driver{rpc: NewRPC(s, timeout, redactor), limit: limit, completed: map[string]bool{}, outputs: map[string]Output{}, orders: map[string]int64{}, commands: map[string]json.RawMessage{}, journalIDs: map[string]bool{}, recovered: map[string]NativeTurn{}}
+	return &Driver{rpc: NewRPC(s, timeout, redactor), limit: limit, completed: map[string]bool{}, outputs: map[string]Output{}, orders: map[string]itemOrder{}, commands: map[string]json.RawMessage{}, journalIDs: map[string]bool{}, recovered: map[string]NativeTurn{}}
 }
 
 var _ harness.Driver = (*Driver)(nil)
@@ -267,6 +267,14 @@ func mergeItem(items []NativeItem, item NativeItem, replace bool) []NativeItem {
 	}
 	return items
 }
+func (d *Driver) rememberCompaction(marker journalItem) {
+	turn := d.recovered[marker.TurnID]
+	turn.ID = marker.TurnID
+	turn.Items = mergeItem(turn.Items, NativeItem{ID: marker.ID, Type: "compaction", PositionUnknown: marker.PositionUnknown}, false)
+	d.recovered[turn.ID] = turn
+	d.orders[marker.ID] = itemOrder{marker.StartedAtMS, marker.Offset}
+}
+
 func (d *Driver) mergeRecovered() {
 	for id, recovered := range d.recovered {
 		index := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == id })
@@ -332,7 +340,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 					for _, item := range d.thread.Turns[previous].Items {
 						// A cached message may only be an item/started placeholder.
 						// Its ID must not hide missing final text from journal recovery.
-						if item.Type == "agentMessage" {
+						if item.Type == "agentMessage" || item.Type == "contextCompaction" {
 							continue
 						}
 						turn.Items = mergeItem(turn.Items, item, false)
@@ -352,8 +360,13 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			if err := readNative(ctx, d.rpc.sandbox, "index", *path, offset, d.limit, &index); err != nil {
 				return harness.Snapshot{}, err
 			}
+			// A native rollout rewrite can move the byte boundary saved on the previous attach.
+			offset = index.Offset
 			maps.Copy(d.orders, index.Orders)
 			maps.Copy(d.commands, index.Commands)
+			for _, marker := range index.Compactions {
+				d.rememberCompaction(marker)
+			}
 			for _, id := range index.Completed {
 				d.completed[id] = true
 				d.journalIDs[id] = true
@@ -372,14 +385,17 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			offset = batch.Offset
 			for _, item := range batch.Items {
 				switch item.Type {
+				case "compaction":
+					d.rememberCompaction(item)
 				case "completed":
 					d.completed[item.ID] = true
 					d.journalIDs[item.ID] = true
 				case "output":
 					d.outputs[item.ID] = item.Output
 				case "order":
-					if previous, exists := d.orders[item.ID]; !exists || item.StartedAtMS < previous {
-						d.orders[item.ID] = item.StartedAtMS
+					order := itemOrder{item.StartedAtMS, item.Offset}
+					if previous, exists := d.orders[item.ID]; !exists || slices.Compare(order[:], previous[:]) < 0 {
+						d.orders[item.ID] = order
 					}
 				case "command":
 					d.commands[item.ID] = item.Argv

@@ -35,6 +35,7 @@ type Item struct {
 	InputID, OperationID string
 	NativeID, Type       string
 	Index                int
+	PositionUnknown      bool // The harness recorded a compaction without a reliable item index.
 	Text                 string
 	Kind                 *string
 	Name                 string

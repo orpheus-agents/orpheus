@@ -272,10 +272,20 @@ type Page[T any] struct {
 	Items      []T     `json:"items"`
 	NextCursor *string `json:"next_cursor"`
 }
+type Compaction struct {
+	ID                 uuid.UUID `json:"id"`
+	SessionID          uuid.UUID `json:"session_id"`
+	RunID              uuid.UUID `json:"run_id"`
+	Position           *Position `json:"position"`
+	RegisteredSequence string    `json:"registered_sequence"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
 type HistoryItem struct {
-	Type     string    `json:"type"`
-	Message  *Message  `json:"message,omitzero"`
-	ToolCall *ToolCall `json:"tool_call,omitzero"`
+	Compaction *Compaction `json:"compaction,omitzero"`
+	Type       string      `json:"type"`
+	Message    *Message    `json:"message,omitzero"`
+	ToolCall   *ToolCall   `json:"tool_call,omitzero"`
 }
 type HistoryPage struct {
 	Page[HistoryItem]

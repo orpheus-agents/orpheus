@@ -888,9 +888,74 @@ components:
                 - error
             title: ErrorResponse
             type: object
+        Compaction:
+            description: Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
+            type: object
+            required: [id, session_id, run_id, position, registered_sequence, created_at]
+            properties:
+                id:
+                    type: string
+                    format: uuid
+                session_id:
+                    type: string
+                    format: uuid
+                run_id:
+                    type: string
+                    format: uuid
+                position:
+                    description: Native position when known. A later observation may supply a missing position.
+                    anyOf:
+                        - $ref: '#/components/schemas/Position'
+                        - type: "null"
+                registered_sequence:
+                    type: string
+                created_at:
+                    type: string
+                    format: date-time
+        CompactionEvent:
+            properties:
+                created_at:
+                    format: date-time
+                    title: Created At
+                    type: string
+                data:
+                    $ref: '#/components/schemas/Compaction'
+                id:
+                    title: Id
+                    type: string
+                session_id:
+                    format: uuid
+                    title: Session Id
+                    type: string
+                type:
+                    enum:
+                        - compaction.updated
+                    type: string
+            required:
+                - id
+                - session_id
+                - type
+                - created_at
+                - data
+            type: object
+        CompactionItem:
+            properties:
+                compaction:
+                    $ref: '#/components/schemas/Compaction'
+                type:
+                    const: compaction
+                    default: compaction
+                    title: Type
+                    type: string
+            required:
+                - compaction
+                - type
+            title: CompactionItem
+            type: object
         Event:
             discriminator:
                 mapping:
+                    compaction.updated: '#/components/schemas/CompactionEvent'
                     message.updated: '#/components/schemas/MessageEvent'
                     run.updated: '#/components/schemas/RunEvent'
                     sandbox.updated: '#/components/schemas/SandboxEvent'
@@ -898,6 +963,7 @@ components:
                 propertyName: type
             oneOf:
                 - $ref: '#/components/schemas/RunEvent'
+                - $ref: '#/components/schemas/CompactionEvent'
                 - $ref: '#/components/schemas/MessageEvent'
                 - $ref: '#/components/schemas/ToolCallEvent'
                 - $ref: '#/components/schemas/SandboxEvent'
@@ -1029,10 +1095,12 @@ components:
                     items:
                         discriminator:
                             mapping:
+                                compaction: '#/components/schemas/CompactionItem'
                                 message: '#/components/schemas/MessageItem'
                                 tool_call: '#/components/schemas/ToolItem'
                             propertyName: type
                         oneOf:
+                            - $ref: '#/components/schemas/CompactionItem'
                             - $ref: '#/components/schemas/MessageItem'
                             - $ref: '#/components/schemas/ToolItem'
                     title: Items

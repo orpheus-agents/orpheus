@@ -102,6 +102,11 @@ func (d *Driver) normalize(p projection) (harness.Snapshot, error) {
 				}
 				t.Items = append(t.Items, item)
 			}
+		case "compaction":
+			if m.Status == "completed" {
+				t.Items = append(t.Items, harness.Item{NativeID: m.ID, Type: "compaction", Index: itemIndex})
+			}
+			itemIndex++
 		case "idle":
 			t.Status = map[string]session.Status{"succeeded": session.Completed, "interrupted": session.Cancelled, "failed": session.Failed}[m.Outcome]
 			if t.Status == "" {

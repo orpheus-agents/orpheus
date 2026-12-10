@@ -100,7 +100,7 @@ SELECT sequence::text, session_id, type, created_at, data FROM session_events WH
 -- name: History :many
 WITH objects AS (
    SELECT DISTINCT ON(type, data->>'id') type, data FROM session_events
-   WHERE session_events.session_id = sqlc.arg(session_id) AND sequence<=sqlc.arg(watermark)::bigint AND type IN ('message.updated', 'tool_call.updated')
+   WHERE session_events.session_id = sqlc.arg(session_id) AND sequence<=sqlc.arg(watermark)::bigint AND type IN ('message.updated', 'tool_call.updated', 'compaction.updated')
    ORDER BY type, data->>'id', sequence DESC
   ), positioned AS (
    SELECT objects.type, objects.data, runs.number AS rn,

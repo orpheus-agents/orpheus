@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,6 +51,7 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 	turnIDs := make([]string, 0, len(snapshot.Turns))
 	messageKeys := []string{}
 	toolKeys := []string{}
+	hasCompactions := false
 	thread := ""
 	if record.ThreadID != nil {
 		thread = *record.ThreadID
@@ -57,9 +60,12 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		turnIDs = append(turnIDs, turn.NativeID)
 		for _, item := range turn.Items {
 			key := thread + ":" + turn.NativeID + ":" + item.NativeID
-			if item.Type == "user" || item.Type == "assistant" {
+			switch item.Type {
+			case "compaction":
+				hasCompactions = true
+			case "user", "assistant":
 				messageKeys = append(messageKeys, key)
-			} else {
+			case "tool":
 				toolKeys = append(toolKeys, key)
 			}
 		}
@@ -217,6 +223,21 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 			tools[*tool.NativeKey].Result = tool.Result
 		}
 	}
+	// The journal holds the full marker. Read its latest position for replay.
+	compactions := map[uuid.UUID]session.Compaction{}
+	if hasCompactions {
+		rows, err := db.New(tx).LatestCompactions(ctx, record.ID)
+		if err != nil {
+			return err
+		}
+		for _, raw := range rows {
+			var marker session.Compaction
+			if err := json.Unmarshal(raw, &marker); err != nil {
+				return err
+			}
+			compactions[marker.ID] = marker
+		}
+	}
 	writes := projectionBatch{DBTX: tx}
 	for _, turn := range snapshot.Turns {
 		r := byTurn[turn.NativeID]
@@ -227,7 +248,29 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		for _, item := range turn.Items {
 			nativeKey := thread + ":" + turn.NativeID + ":" + item.NativeID
 			position := &session.Position{RunNumber: r.Number, ItemIndex: item.Index}
-			if item.Type == "user" || item.Type == "assistant" {
+			switch item.Type {
+			case "compaction":
+				id := uuid.NewSHA1(r.ID, []byte(item.NativeID))
+				marker, exists := compactions[id]
+				if item.PositionUnknown {
+					position = nil
+				}
+				if exists && (position == nil || reflect.DeepEqual(marker.Position, position)) {
+					continue
+				}
+				if !exists {
+					marker = session.Compaction{
+						ID: id, SessionID: record.ID, RunID: r.ID,
+						RegisteredSequence: strconv.FormatInt(record.NextEventSequence, 10),
+						CreatedAt:          time.Now().UTC().Truncate(time.Microsecond),
+					}
+				}
+				marker.Position = position
+				if err := Emit(ctx, &writes, record, "compaction.updated", marker); err != nil {
+					return err
+				}
+				compactions[id] = marker
+			case "user", "assistant":
 				message := byNative[nativeKey]
 				if item.InputID != "" {
 					id, err := uuid.Parse(item.InputID)
@@ -294,7 +337,7 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 						return err
 					}
 				}
-			} else {
+			case "tool":
 				meta := tools[nativeKey]
 				created := meta == nil
 				if created {

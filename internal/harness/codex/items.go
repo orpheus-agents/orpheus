@@ -12,9 +12,10 @@ import (
 )
 
 type NativeItem struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Content []struct {
+	PositionUnknown bool   `json:"position_unknown,omitempty"`
+	ID              string `json:"id"`
+	Type            string `json:"type"`
+	Content         []struct {
 		Text string `json:"text"`
 	} `json:"content"`
 	Text             string          `json:"text"`
@@ -122,9 +123,43 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 }
 
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
-var internalKinds = []string{"reasoning", "plan", "contextCompaction", "enteredReviewMode", "exitedReviewMode"}
+var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
 
-func Normalize(thread Thread, completed map[string]bool, outputs map[string]Output, limit int, orders map[string]int64, commands map[string]json.RawMessage) harness.Snapshot {
+func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem {
+	items := make([]NativeItem, 0, len(native))
+	var unpositioned []NativeItem
+	for _, item := range native {
+		if item.Type == "compaction" && item.PositionUnknown {
+			unpositioned = append(unpositioned, item)
+			continue
+		}
+		if item.Type == "userMessage" || item.Type == "agentMessage" || slices.Contains(toolKinds, item.Type) || slices.Contains(internalKinds, item.Type) {
+			items = append(items, item)
+		}
+	}
+	if len(orders) > 0 {
+		slices.SortStableFunc(items, func(a, b NativeItem) int {
+			at, aok := orders[a.ID]
+			bt, bok := orders[b.ID]
+			if !aok && !bok {
+				return 0
+			}
+			if !aok {
+				return 1
+			}
+			if !bok {
+				return -1
+			}
+			if at != bt {
+				return slices.Compare(at[:], bt[:])
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
+	return append(items, unpositioned...)
+}
+
+func Normalize(thread Thread, completed map[string]bool, outputs map[string]Output, limit int, orders map[string]itemOrder, commands map[string]json.RawMessage) harness.Snapshot {
 	snapshot := harness.Snapshot{Turns: []harness.Turn{}}
 	for _, native := range thread.Turns {
 		status := map[string]session.Status{"inProgress": session.Running, "completed": session.Completed, "failed": session.Failed, "interrupted": session.Cancelled}[native.Status]
@@ -142,34 +177,7 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				}
 			}
 		}
-		items := make([]NativeItem, 0, len(native.Items))
-		for _, item := range native.Items {
-			if item.Type == "userMessage" || item.Type == "agentMessage" || slices.Contains(toolKinds, item.Type) || slices.Contains(internalKinds, item.Type) {
-				items = append(items, item)
-			}
-		}
-		if len(orders) > 0 {
-			slices.SortStableFunc(items, func(a, b NativeItem) int {
-				at, aok := orders[a.ID]
-				bt, bok := orders[b.ID]
-				if !aok && !bok {
-					return 0
-				}
-				if !aok {
-					return 1
-				}
-				if !bok {
-					return -1
-				}
-				if at < bt {
-					return -1
-				}
-				if at > bt {
-					return 1
-				}
-				return strings.Compare(a.ID, b.ID)
-			})
-		}
+		items := orderedItems(native.Items, orders)
 		for index, item := range items {
 			projected := harness.Item{NativeID: item.ID, Index: index, Status: "unknown", Completeness: "unknown"}
 			switch item.Type {
@@ -178,6 +186,9 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				for _, part := range item.Content {
 					projected.Text += part.Text
 				}
+			case "compaction":
+				projected.Type = "compaction"
+				projected.PositionUnknown = item.PositionUnknown
 			case "agentMessage":
 				if !completed[item.ID] && !status.Terminal() {
 					continue

@@ -49,6 +49,63 @@ class ReaderTests(unittest.TestCase):
             if mode != "index":
                 self.assertEqual(data["offset"], size)
 
+    def test_compaction_identity_survives_reconnect_in_both_history_formats(self):
+        started = {
+            "type": "event_msg",
+            "payload": {"type": "task_started", "turn_id": "turn"},
+        }
+        compacted = {
+            "type": "compacted",
+            "timestamp": "2026-12-10T12:00:00Z",
+            "payload": {"message": "private summary"},
+        }
+        for mode, notice in (
+            ("legacy", {"type": "context_compacted"}),
+            (
+                "paginated",
+                {
+                    "type": "item_completed",
+                    "turn_id": "turn",
+                    "item": {"id": "rpc-id", "type": "ContextCompaction"},
+                },
+            ),
+        ):
+            records = [
+                {"type": "session_meta", "payload": {"history_mode": mode}},
+                started,
+                compacted,
+                {"type": "event_msg", "payload": notice},
+                compacted,
+            ]
+            live, size = self.read(records, mode="journal")
+            markers = [m for m in live["items"] if m["type"] == "compaction"]
+            self.assertEqual(len(markers), 2)
+            self.assertNotEqual(markers[0]["id"], markers[1]["id"])
+            self.assertEqual([m["turn_id"] for m in markers], ["turn", "turn"])
+            self.assertEqual(
+                [m["position_unknown"] for m in markers], [mode == "legacy"] * 2
+            )
+            for cut in (2, 3):
+                _, offset = self.read(records[:cut])
+                index, _ = self.read(records, mode="index", offset=offset)
+                tail, _ = self.read(records, mode="journal", offset=offset)
+                self.assertEqual(
+                    index["compactions"]
+                    + [m for m in tail["items"] if m["type"] == "compaction"],
+                    markers,
+                )
+            offline, _ = self.read(records)
+            self.assertEqual(offline["offset"], size)
+            self.assertEqual(
+                [i["position_unknown"] for i in offline["turns"][0]["items"]],
+                [mode == "legacy"] * 2,
+            )
+            self.assertEqual(
+                {i["id"] for i in offline["turns"][0]["items"]},
+                {m["id"] for m in markers},
+            )
+            self.assertNotIn("private summary", json.dumps(markers))
+
     def test_captured_streamed_output(self):
         data, _ = self.read(self.fixture("codex-streamed-output.json")["records"])
         text = "".join(o["result"].get("text", "") for o in data["outputs"].values())
@@ -137,12 +194,12 @@ class ReaderTests(unittest.TestCase):
         records = [json.loads(line) for line in path.read_text().splitlines()]
         journal, size = self.read(records, mode="journal")
         orders = {
-            item["id"]: item["started_at_ms"]
+            item["id"]: [item["started_at_ms"], item["offset"]]
             for item in journal["items"]
             if item["type"] == "order"
         }
-        self.assertEqual(orders["search"], 1791811669635)
-        self.assertEqual(orders["open"], 1791811686523)
+        self.assertEqual(orders["search"][0], 1791811669635)
+        self.assertEqual(orders["open"][0], 1791811686523)
         index, _ = self.read(records, mode="index", offset=size)
         self.assertEqual(index["orders"], orders)
 
@@ -187,7 +244,7 @@ class ReaderTests(unittest.TestCase):
             ["later", "search"],
         )
         index, _ = self.read(records, mode="index", offset=total)
-        self.assertEqual(index["orders"]["search"], 1791811669635)
+        self.assertEqual(index["orders"]["search"][0], 1791811669635)
         offline, _ = self.read(records)
         self.assertEqual(
             [i["id"] for i in offline["turns"][0]["items"]], ["search", "later"]

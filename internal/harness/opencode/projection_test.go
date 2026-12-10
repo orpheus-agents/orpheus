@@ -39,6 +39,8 @@ func TestProjectionUsesNativeMessageIDsAndCumulativeUsage(t *testing.T) {
                 {"type":"tool","id":"call1","name":"shell","state":{"status":"completed","input":{"url":"https://artifacts.example/report.html"},"content":["https://artifacts.example/report.html"]}},
                 {"type":"tool","id":"call2","name":"shell","state":{"status":"running","input":{"x":1}}}
             ]},
+            {"id":"failed","type":"compaction","status":"failed"},
+            {"id":"pending","type":"compaction","status":"running"},
             {"id":"auto","type":"compaction","status":"completed"},
             {"id":"final","type":"assistant","finish":"stop","content":[{"type":"text","text":"[Report](https://artifacts.example/report.html)"}]},
             {"id":"idle","type":"idle","outcome":"succeeded"}
@@ -52,7 +54,7 @@ func TestProjectionUsesNativeMessageIDsAndCumulativeUsage(t *testing.T) {
 	}
 	turn := snap.Turns[0]
 	u := snap.Usage[0]
-	if snap.FencedRun != run.String() || turn.Status != session.Completed || turn.Items[0].InputID != mid || turn.Items[0].OperationID != op || len(turn.Items) != 5 {
+	if snap.FencedRun != run.String() || turn.Status != session.Completed || turn.Items[0].InputID != mid || turn.Items[0].OperationID != op || len(turn.Items) != 6 {
 		t.Fatalf("projection: %+v", turn)
 	}
 	if turn.Items[2].NativeID == turn.Items[3].NativeID || turn.Items[2].Completeness != "truncated" || string(turn.Items[2].Input) != `{"url":"https://artifacts.example/report.html"}` || turn.Items[3].Status != "running" {
@@ -65,7 +67,7 @@ func TestProjectionUsesNativeMessageIDsAndCumulativeUsage(t *testing.T) {
 	if result.Head == nil || *result.Head != "https://" || result.OriginalBytes == nil || *result.OriginalBytes != len("https://artifacts.example/report.html") {
 		t.Fatalf("unexpected truncated tool result: %s", turn.Items[2].Result)
 	}
-	if turn.Items[1].NativeID != "step/1" || turn.Items[1].Index != 2 || turn.Items[1].Text != "Uploading to https://artifacts.example" || *turn.Items[1].Kind != "progress" || *turn.Items[4].Kind != "answer" || turn.Items[4].Text != "[Report](https://artifacts.example/report.html)" {
+	if turn.Items[1].NativeID != "step/1" || turn.Items[1].Index != 2 || turn.Items[1].Text != "Uploading to https://artifacts.example" || *turn.Items[1].Kind != "progress" || turn.Items[4].Type != "compaction" || turn.Items[4].NativeID != "auto" || turn.Items[4].Index != 7 || *turn.Items[5].Kind != "answer" || turn.Items[5].Text != "[Report](https://artifacts.example/report.html)" {
 		t.Fatal(turn.Items)
 	}
 	if u.ContextID != d.session || u.TurnID != run.String() || u.Total.InputTokens != 12 || u.Total.OutputTokens != 10 || u.Total.TotalTokens != 22 || *u.CachedInputTokens != 4 || *u.ReasoningOutputTokens != 2 {

@@ -6,6 +6,7 @@ contain just the last stdout chunk. Keep this script compatible with Python 3.10
 """
 
 import datetime
+import functools
 import json
 import re
 import sys
@@ -25,7 +26,6 @@ ITEM_TYPES = TOOL_TYPES | {
     "AgentMessage",
     "Reasoning",
     "Plan",
-    "ContextCompaction",
     "EnteredReviewMode",
     "ExitedReviewMode",
 }
@@ -115,7 +115,10 @@ def records_before(path, stop):
             line = stream.readline()
             if not line or not line.endswith(b"\n"):
                 break
-            yield json.loads(line)
+            end = stream.tell()
+            if end > stop:
+                break
+            yield end - len(line), end, json.loads(line)
 
 
 def command_outputs(path, stop, changed, limit):
@@ -128,7 +131,7 @@ def command_outputs(path, stop, changed, limit):
     """
     commands, processes, polls = set(), {}, {}
     current = None
-    for record in records_before(path, stop):
+    for _, _, record in records_before(path, stop):
         p = record.get("payload", {})
         if record.get("type") == "event_msg":
             if p.get("type") == "task_started":
@@ -170,7 +173,7 @@ def command_outputs(path, stop, changed, limit):
     if not targets:
         return {}
     buffers = {}
-    for record in records_before(path, stop):
+    for _, _, record in records_before(path, stop):
         p = record.get("payload", {})
         if record.get("type") != "response_item" or p.get("type") not in (
             "function_call_output",
@@ -272,12 +275,51 @@ def project(item):
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def paginated_history(path):
+    with open(path, "rb") as f:
+        line = f.readline()
+    if not line.endswith(b"\n"):
+        return False
+    record = json.loads(line)
+    return (
+        record.get("type") == "session_meta"
+        and record.get("payload", {}).get("history_mode") == "paginated"
+    )
+
+
+class Compactions:
+    def __init__(self, path):
+        self.path = path
+        self.turn = None
+        self.number = 0
+
+    def observe(self, record, offset):
+        payload = record.get("payload", {})
+        if record["type"] == "event_msg" and payload.get("type") == "task_started":
+            self.turn = payload["turn_id"]
+            self.number = 0
+        if record["type"] != "compacted" or self.turn is None:
+            return None
+        # Codex preserves committed compactions in order when rewriting a rollout.
+        self.number += 1
+        return {
+            "type": "compaction",
+            "turn_id": self.turn,
+            "position_unknown": not paginated_history(self.path),
+            "offset": offset,
+            "id": f"compacted-{self.turn}-{self.number}",
+            "started_at_ms": item_time(record),
+        }
+
+
 def journal():
     path, offset, limit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     items = []
     exhausted = False
     size = 0
     changed = set()
+    compactions = Compactions(path)
     with open(path, "rb") as f:
         f.seek(offset)
         for _ in range(128):
@@ -287,6 +329,13 @@ def journal():
                 break
             record = json.loads(line)
             p = record.get("payload", {})
+            if record["type"] == "compacted" and compactions.turn is None:
+                # A batch starting inside a turn needs its owner and prior count.
+                for earlier_offset, _, earlier in records_before(path, offset):
+                    compactions.observe(earlier, earlier_offset)
+            marker = compactions.observe(record, offset)
+            if marker:
+                items.append(marker)
             if record.get("type") == "event_msg" and p.get("type") in (
                 "item_started",
                 "item_completed",
@@ -297,6 +346,7 @@ def journal():
                     items.append(
                         {
                             "type": "order",
+                            "offset": offset,
                             "id": item["id"],
                             "started_at_ms": started,
                         }
@@ -340,7 +390,13 @@ def index():
     """Read committed identity/order/argv once, without replaying tool results."""
     path, stop = sys.argv[1], int(sys.argv[2])
     orders, commands, completed = {}, {}, []
-    for record in records_before(path, stop):
+    compactions = []
+    tracker = Compactions(path)
+    end = 0
+    for offset, end, record in records_before(path, stop):
+        marker = tracker.observe(record, offset)
+        if marker:
+            compactions.append(marker)
         payload = record.get("payload", {})
         if record.get("type") != "event_msg" or payload.get("type") not in (
             "item_started",
@@ -350,19 +406,31 @@ def index():
         item = payload["item"]
         started = item_time(record)
         if item["type"] in ITEM_TYPES and started is not None:
-            orders[item["id"]] = min(orders.get(item["id"], started), started)
+            order = (started, offset)
+            orders[item["id"]] = min(orders.get(item["id"], order), order)
         if payload["type"] != "item_completed":
             continue
         if item["type"] in VISIBLE_TYPES:
             completed.append(item["id"])
         if item["type"] == "CommandExecution":
             commands[item["id"]] = item["command"]
-    print(json.dumps({"orders": orders, "commands": commands, "completed": completed}))
+    print(
+        json.dumps(
+            {
+                "orders": orders,
+                "commands": commands,
+                "completed": completed,
+                "compactions": compactions,
+                "offset": end,
+            }
+        )
+    )
 
 
 def offline():
     path, offset, limit = sys.argv[1], 0, int(sys.argv[3])
     turns, orders, outputs, completed = {}, {}, {}, set()
+    tracker = Compactions(path)
     current = None
     with open(path, "rb") as f:
         for sequence, line in enumerate(iter(f.readline, b"")):
@@ -370,6 +438,11 @@ def offline():
                 break
             record = json.loads(line)
             p = record.get("payload", {})
+            marker = tracker.observe(record, offset)
+            if marker and current in turns:
+                ident = marker["id"]
+                orders[(current, ident)] = (item_time(record, sequence), offset)
+                turns[current]["items"][ident] = marker
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
                 kind = p.get("type")
@@ -383,7 +456,7 @@ def offline():
                     if item["type"] in ITEM_TYPES:
                         ident = item["id"]
                         key = (tid, ident)
-                        order = (item_time(record, sequence), ident)
+                        order = (item_time(record, sequence), offset)
                         orders[key] = min(orders.get(key, order), order)
                         turns[tid]["items"][ident] = project(item)
                         if kind == "item_completed":

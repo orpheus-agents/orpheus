@@ -89,7 +89,11 @@ func TestPythonProjectionParity(t *testing.T) {
 			for _, id := range tc.Completed {
 				completed[id] = true
 			}
-			got, _ := json.Marshal(Normalize(tc.Thread, completed, nil, 1024, tc.Orders, nil))
+			orders := make(map[string]itemOrder, len(tc.Orders))
+			for id, ms := range tc.Orders {
+				orders[id] = itemOrder{ms, 0}
+			}
+			got, _ := json.Marshal(Normalize(tc.Thread, completed, nil, 1024, orders, nil))
 			var expected harness.Snapshot
 			if err := json.Unmarshal(tc.Expected, &expected); err != nil {
 				t.Fatal(err)

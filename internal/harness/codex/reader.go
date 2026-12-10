@@ -15,11 +15,17 @@ import (
 //go:embed native_reader.py
 var readerSource string
 
+// itemOrder compares native start time in milliseconds, then rollout byte offset.
+type itemOrder [2]int64
+
 type journalItem struct {
-	Type        string          `json:"type"`
-	ID          string          `json:"id"`
-	StartedAtMS int64           `json:"started_at_ms"`
-	Argv        json.RawMessage `json:"argv"`
+	PositionUnknown bool            `json:"position_unknown,omitempty"`
+	Offset          int64           `json:"offset"`
+	TurnID          string          `json:"turn_id"`
+	Type            string          `json:"type"`
+	ID              string          `json:"id"`
+	StartedAtMS     int64           `json:"started_at_ms"`
+	Argv            json.RawMessage `json:"argv"`
 	Output
 }
 type journalBatch struct {
@@ -28,9 +34,11 @@ type journalBatch struct {
 	Exhausted bool          `json:"exhausted"`
 }
 type journalIndex struct {
-	Orders    map[string]int64           `json:"orders"`
-	Commands  map[string]json.RawMessage `json:"commands"`
-	Completed []string                   `json:"completed"`
+	Offset      int64                      `json:"offset"`
+	Compactions []journalItem              `json:"compactions"`
+	Orders      map[string]itemOrder       `json:"orders"`
+	Commands    map[string]json.RawMessage `json:"commands"`
+	Completed   []string                   `json:"completed"`
 }
 type offlineHistory struct {
 	Thread

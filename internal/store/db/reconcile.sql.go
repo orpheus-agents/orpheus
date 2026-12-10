@@ -14,6 +14,32 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
+const latestCompactions = `-- name: LatestCompactions :many
+SELECT DISTINCT ON (data->>'id') data FROM session_events
+WHERE session_id = $1 AND type = 'compaction.updated'
+ORDER BY data->>'id', sequence DESC
+`
+
+func (q *Queries) LatestCompactions(ctx context.Context, sessionID uuid.UUID) ([]json.RawMessage, error) {
+	rows, err := q.db.Query(ctx, latestCompactions, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []json.RawMessage{}
+	for rows.Next() {
+		var data json.RawMessage
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		items = append(items, data)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reconcileMessages = `-- name: ReconcileMessages :many
 SELECT id, session_id, run_id, role, kind, text, delivery_status, delivery_number, error, native_key, registered_sequence, position, created_at, external_key, metadata
 FROM messages

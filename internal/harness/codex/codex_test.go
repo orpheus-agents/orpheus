@@ -280,7 +280,7 @@ func TestCapturedLiveAndOfflineParity(t *testing.T) {
 			}
 			completed := map[string]bool{}
 			outputs := map[string]Output{}
-			orders := map[string]int64{}
+			orders := map[string]itemOrder{}
 			commands := map[string]json.RawMessage{}
 			for _, item := range journal.Items {
 				switch item.Type {
@@ -289,7 +289,7 @@ func TestCapturedLiveAndOfflineParity(t *testing.T) {
 				case "output":
 					outputs[item.ID] = item.Output
 				case "order":
-					orders[item.ID] = item.StartedAtMS
+					orders[item.ID] = itemOrder{item.StartedAtMS, item.Offset}
 				case "command":
 					commands[item.ID] = item.Argv
 				}
@@ -335,5 +335,17 @@ func TestPlatformDeliveryRejectionIsDefinitive(t *testing.T) {
 	box.stream.writeErr = harness.ErrRejected
 	if err := rpc.Call(t.Context(), "turn/start", nil, nil); !errors.Is(err, harness.ErrRejected) {
 		t.Fatal("definitive delivery rejection became uncertain", err)
+	}
+}
+
+func TestOnlyCompletedCompactionsEnterHistory(t *testing.T) {
+	thread := Thread{Turns: []NativeTurn{{ID: "turn", Status: "completed", Items: []NativeItem{
+		{ID: "cancelled", Type: "contextCompaction"},
+		{ID: "compacted-901", Type: "compaction"},
+	}}}}
+	result := Normalize(thread, nil, nil, 1024, nil, nil)
+	items := result.Turns[0].Items
+	if len(items) != 1 || items[0].Type != "compaction" || items[0].NativeID != "compacted-901" || items[0].Index != 0 {
+		t.Fatal(items)
 	}
 }
