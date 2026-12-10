@@ -414,6 +414,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				d.rpc.markDirty()
 				continue
 			}
+			// Only thread/read supplies positional slots. Notifications can
+			// describe that same compaction using a different native ID.
+			p.Turn.Items = slices.DeleteFunc(p.Turn.Items, rpcCompactionSlot)
 			index := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == p.Turn.ID })
 			if index < 0 {
 				d.thread.Turns = append(d.thread.Turns, p.Turn)
@@ -439,6 +442,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 			if json.Unmarshal(n.Params, &p) != nil {
 				d.rpc.markDirty()
+				continue
+			}
+			if rpcCompactionSlot(p.Item) {
 				continue
 			}
 			if n.Method == "item/completed" {

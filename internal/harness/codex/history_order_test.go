@@ -189,3 +189,52 @@ func TestLegacySnapshotWithCompactionAfterCachedThreadRead(t *testing.T) {
 		t.Fatalf("refreshed RPC slot: %+v", refreshed)
 	}
 }
+
+func TestLegacySnapshotsDoNotDuplicateCompactionNotificationSlots(t *testing.T) {
+	prefix := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
+	marker := `{"type":"compacted","timestamp":"2026-12-10T12:00:00Z","payload":{}}` + "\n"
+	for _, hasSlot := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "rollout.jsonl")
+		if err := os.WriteFile(path, []byte(prefix+marker), 0600); err != nil {
+			t.Fatal(err)
+		}
+		thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "inProgress", Items: []NativeItem{{ID: "input", Type: "userMessage"}}}}}
+		if hasSlot {
+			thread.Turns[0].Items = append(thread.Turns[0].Items, NativeItem{ID: "synthetic-slot", Type: "contextCompaction"})
+		}
+		d, _, reads := fixtureDriver(t, &thread)
+		d.rpc.receive(t.Context(), []byte(`{"method":"item/completed","params":{"turnId":"turn","item":{"id":"live-slot","type":"contextCompaction"}}}`))
+		first, err := d.Snapshot(t.Context(), thread.ID, &path, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := first.Turns[0].Items
+		if len(items) != 2 || items[0].NativeID != "input" || items[1].Type != "compaction" {
+			t.Fatal(items)
+		}
+		d.rpc.receive(t.Context(), []byte(`{"method":"item/completed","params":{"turnId":"turn","item":{"id":"progress","type":"agentMessage","phase":"commentary"}}}`))
+		if err := os.WriteFile(path, []byte(prefix+marker+marker), 0600); err != nil {
+			t.Fatal(err)
+		}
+		second, err := d.Snapshot(t.Context(), thread.ID, &path, first.Offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := second.Turns[0].Items
+		if *reads != 1 || len(next) != 4 || next[1].NativeID != items[1].NativeID || next[2].NativeID != "progress" || next[3].Type != "compaction" || next[3].NativeID == next[1].NativeID {
+			t.Fatalf("slot %t, reads %d: %+v", hasSlot, *reads, next)
+		}
+		thread.Turns[0].Items = []NativeItem{
+			{ID: "input", Type: "userMessage"}, {ID: "slot-1", Type: "contextCompaction"},
+			{ID: "progress", Type: "agentMessage", Phase: "commentary"}, {ID: "slot-2", Type: "contextCompaction"},
+		}
+		d.readAt = time.Time{}
+		refreshed, err := d.Snapshot(t.Context(), thread.ID, &path, second.Offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(identities(second), identities(refreshed)) {
+			t.Fatalf("slot %t: refreshed positions differ: %v vs %v", hasSlot, identities(refreshed), identities(second))
+		}
+	}
+}

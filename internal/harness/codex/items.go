@@ -124,6 +124,8 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
 var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
 
+func rpcCompactionSlot(item NativeItem) bool { return item.Type == "contextCompaction" }
+
 // A Legacy thread/read supplies compaction slots between compatibility
 // messages, whose synthetic IDs may not have corresponding journal times.
 // Place committed markers in those slots. A newer journal entry follows
@@ -131,9 +133,11 @@ var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMo
 func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem {
 	items := make([]NativeItem, 0, len(native))
 	var markers []NativeItem
+	slotCount := 0
 	untimed := false
 	for _, item := range native {
-		if item.Type == "contextCompaction" {
+		if rpcCompactionSlot(item) {
+			slotCount++
 			items = append(items, item)
 			continue
 		}
@@ -150,23 +154,32 @@ func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem
 	}
 	if untimed && len(markers) > 0 {
 		slices.SortFunc(markers, func(a, b NativeItem) int { return strings.Compare(a.ID, b.ID) })
+		// IDs encode the fixed-width byte offset. A slot in thread/read
+		// corresponds to the next durable marker in journal order.
+		placed := markers[:min(slotCount, len(markers))]
+		lastPlaced := ""
+		if len(placed) > 0 {
+			lastPlaced = placed[len(placed)-1].ID
+		}
 		positioned := make([]NativeItem, 0, len(items))
 		for _, item := range items {
 			switch item.Type {
 			case "contextCompaction":
-				if len(markers) > 0 {
-					positioned = append(positioned, markers[0])
-					markers = markers[1:]
+				if len(placed) > 0 {
+					positioned = append(positioned, placed[0])
+					placed = placed[1:]
 				}
 			case "compaction":
-				continue
+				if item.ID > lastPlaced {
+					positioned = append(positioned, item)
+				}
 			default:
 				positioned = append(positioned, item)
 			}
 		}
-		return append(positioned, markers...)
+		return positioned
 	}
-	items = slices.DeleteFunc(items, func(item NativeItem) bool { return item.Type == "contextCompaction" })
+	items = slices.DeleteFunc(items, rpcCompactionSlot)
 	if len(orders) > 0 {
 		slices.SortStableFunc(items, func(a, b NativeItem) int {
 			at, aok := orders[a.ID]
