@@ -150,3 +150,42 @@ func TestCompactionAndMessagesAtSameMillisecond(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacySnapshotWithCompactionAfterCachedThreadRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	prefix := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
+	if err := os.WriteFile(path, []byte(prefix), 0600); err != nil {
+		t.Fatal(err)
+	}
+	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "inProgress", Items: []NativeItem{
+		{ID: "input", Type: "userMessage"}, {ID: "progress", Type: "agentMessage", Phase: "commentary"},
+	}}}}
+	d, _, reads := fixtureDriver(t, &thread)
+	first, err := d.Snapshot(t.Context(), thread.ID, &path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(prefix+`{"type":"compacted","timestamp":"2026-12-10T12:00:00Z","payload":{}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d.rpc.receive(t.Context(), []byte(`{"method":"item/completed","params":{"turnId":"turn","item":{"id":"progress","type":"agentMessage","phase":"commentary"}}}`))
+	live, err := d.Snapshot(t.Context(), thread.ID, &path, first.Offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := live.Turns[0].Items
+	if *reads != 1 || len(items) != 3 || items[0].NativeID != "input" || items[1].NativeID != "progress" || items[2].Type != "compaction" || items[2].Index != 2 {
+		t.Fatalf("cached RPC prefix and newer journal: %+v (reads %d)", items, *reads)
+	}
+	thread.Turns[0].Items = append(thread.Turns[0].Items, NativeItem{ID: "rpc-slot", Type: "contextCompaction"}, NativeItem{ID: "answer", Type: "agentMessage"})
+	thread.Turns[0].Status = "completed"
+	d.readAt = time.Time{}
+	refresh, err := d.Snapshot(t.Context(), thread.ID, &path, live.Offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed := refresh.Turns[0].Items
+	if len(refreshed) != 4 || refreshed[2].NativeID != items[2].NativeID || refreshed[2].Index != 2 || refreshed[3].NativeID != "answer" {
+		t.Fatalf("refreshed RPC slot: %+v", refreshed)
+	}
+}

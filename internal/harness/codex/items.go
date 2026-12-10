@@ -126,14 +126,14 @@ var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMo
 
 // A Legacy thread/read supplies compaction slots between compatibility
 // messages, whose synthetic IDs may not have corresponding journal times.
-// Place the committed markers in those slots before assigning item indexes.
+// Place committed markers in those slots. A newer journal entry follows
+// the observed RPC prefix until a subsequent thread/read includes its slot.
 func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem {
 	items := make([]NativeItem, 0, len(native))
 	var markers []NativeItem
-	hasSlots, untimed := false, false
+	untimed := false
 	for _, item := range native {
 		if item.Type == "contextCompaction" {
-			hasSlots = true
 			items = append(items, item)
 			continue
 		}
@@ -148,7 +148,7 @@ func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem
 			untimed = true
 		}
 	}
-	if hasSlots && untimed && len(markers) > 0 {
+	if untimed && len(markers) > 0 {
 		slices.SortFunc(markers, func(a, b NativeItem) int { return strings.Compare(a.ID, b.ID) })
 		positioned := make([]NativeItem, 0, len(items))
 		for _, item := range items {

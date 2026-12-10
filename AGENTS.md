@@ -21,6 +21,7 @@ Read [README.md](README.md).
 * Use sqlc for database queries and Goose for migrations.
 * Edit SQL in `internal/store/queries/`, then run `make generate`; do not edit `internal/store/db/` by hand.
 * Keep data changes and DDL operations in separate migrations.
+* On live tables, build indexes concurrently in a separate nontransactional Goose migration. Add replacement CHECK constraints with `NOT VALID`, validate under the weaker lock, then drop the old constraint in a short catalog change.
 * Test new migrations in both directions against the test database.
 
 # Docs
