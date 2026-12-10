@@ -9,6 +9,8 @@ import datetime
 import json
 import re
 import sys
+from bisect import bisect_right
+from collections import Counter, defaultdict
 
 TOOL_TYPES = {
     "CommandExecution",
@@ -302,7 +304,7 @@ def compaction(record, offset, turn):
 
 def journal():
     path, offset, limit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    items = []
+    items, legacy = [], []
     exhausted = False
     size = 0
     changed = set()
@@ -316,7 +318,7 @@ def journal():
                 break
             record = json.loads(line)
             if order := legacy_order(record, offset):
-                items.append(order)
+                legacy.append(order)
             p = record.get("payload", {})
             if record.get("type") == "event_msg" and p.get("type") == "task_started":
                 current = p["turn_id"]
@@ -379,7 +381,11 @@ def journal():
                 break
     if changed:
         items.extend(command_outputs(path, offset, changed, limit).values())
-    print(json.dumps({"offset": offset, "items": items, "exhausted": exhausted}))
+    print(
+        json.dumps(
+            {"offset": offset, "items": items, "legacy": legacy, "exhausted": exhausted}
+        )
+    )
 
 
 def index():
@@ -428,9 +434,37 @@ def index():
     )
 
 
+def include_legacy_slots(turn, orders, messages):
+    # The compatibility copy has no item ID. Count only occurrences that
+    # are absent from lifecycle history on the same side of each compaction.
+    tid, items = turn["id"], turn["items"]
+    cuts = sorted(orders[(tid, i)] for i in items if items[i]["type"] == "compaction")
+    if not cuts or not messages:
+        return
+    lifecycle = Counter()
+    for ident, item in items.items():
+        kind = item["type"]
+        if kind == "userMessage":
+            text = "".join(part.get("text", "") for part in item.get("content", []))
+        elif kind == "agentMessage":
+            text = item["text"]
+        else:
+            continue
+        lifecycle[(bisect_right(cuts, orders[(tid, ident)]), kind, text)] += 1
+    for order, kind, text in messages:
+        key = (bisect_right(cuts, order), kind, text)
+        if lifecycle[key]:
+            lifecycle[key] -= 1
+            continue
+        ident = f"legacy-slot-{order[1]}"
+        items[ident] = {"id": ident, "type": "legacyMessageSlot"}
+        orders[(tid, ident)] = order
+
+
 def offline():
     path, offset, limit = sys.argv[1], 0, int(sys.argv[3])
     turns, orders, outputs, completed = {}, {}, {}, set()
+    legacy = defaultdict(list)
     current = None
     with open(path, "rb") as f:
         for sequence, line in enumerate(iter(f.readline, b"")):
@@ -450,6 +484,18 @@ def offline():
                     current = tid
                     turns.setdefault(
                         tid, {"id": tid, "status": "inProgress", "items": {}}
+                    )
+                elif tid in turns and (
+                    kind == "user_message"
+                    or (kind == "agent_message" and p.get("message"))
+                ):
+                    role = "userMessage" if kind == "user_message" else "agentMessage"
+                    legacy[tid].append(
+                        (
+                            (item_time(record, sequence), offset),
+                            role,
+                            p.get("message", ""),
+                        )
                     )
                 elif kind in ("item_started", "item_completed") and tid in turns:
                     item = p["item"]
@@ -473,6 +519,7 @@ def offline():
                     )
             offset = f.tell()
     for tid, turn in turns.items():
+        include_legacy_slots(turn, orders, legacy[tid])
         turn["items"] = sorted(
             turn["items"].values(), key=lambda i: orders[(tid, i["id"])]
         )

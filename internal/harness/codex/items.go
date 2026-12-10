@@ -122,7 +122,7 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 }
 
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
-var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
+var internalKinds = []string{"reasoning", "plan", "compaction", "legacyMessageSlot", "enteredReviewMode", "exitedReviewMode"}
 
 // Legacy assigns item-N IDs to user_message and nonempty agent_message
 // events in turn order. Align their ordinals without comparing message text.

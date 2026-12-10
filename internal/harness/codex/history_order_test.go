@@ -334,6 +334,14 @@ func TestSlotlessLegacyMessageOrdinalsAcrossCompaction(t *testing.T) {
 		if len(items) != 4 || items[0].NativeID != "item-1" || items[1].NativeID != "item-2" || items[2].Type != "compaction" || items[3].NativeID != "item-3" {
 			t.Fatalf("offset %d: %+v", offset, items)
 		}
+		recovered, err := d.Recover(t.Context(), &thread.ID, &path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offline := recovered.Turns[0].Items
+		if len(offline) != 1 || offline[0].NativeID != items[2].NativeID || offline[0].Index != items[2].Index {
+			t.Fatalf("journal-only recovery after offset %d: %+v", offset, offline)
+		}
 		replayed, err := d.Snapshot(t.Context(), thread.ID, &path, offset)
 		if err != nil || !reflect.DeepEqual(identities(replayed), identities(snap)) {
 			t.Fatalf("replayed offset %d: %+v, %v", offset, replayed, err)

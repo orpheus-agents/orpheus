@@ -28,6 +28,7 @@ type journalItem struct {
 	Output
 }
 type journalBatch struct {
+	Legacy    []journalItem `json:"legacy"`
 	Items     []journalItem `json:"items"`
 	Offset    int64         `json:"offset"`
 	Exhausted bool          `json:"exhausted"`

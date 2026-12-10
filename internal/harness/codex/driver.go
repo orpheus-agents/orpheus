@@ -337,10 +337,11 @@ func (d *Driver) readJournal(ctx context.Context, path string, offset int64) (in
 		}
 		previous := offset
 		offset = batch.Offset
+		for _, record := range batch.Legacy {
+			d.legacy.observe(record)
+		}
 		for _, item := range batch.Items {
 			switch item.Type {
-			case "legacy_turn", "user_message", "agent_message":
-				d.legacy.observe(item)
 			case "compaction":
 				d.rememberCompaction(item)
 				sawCompaction = true
@@ -554,7 +555,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				}
 				items := []NativeItem{}
 				for _, item := range turn.Items {
-					if !nativeItems[item.ID] || old[item.ID] {
+					if item.Type != "legacyMessageSlot" && (!nativeItems[item.ID] || old[item.ID]) {
 						items = append(items, item)
 					}
 				}
