@@ -45,7 +45,13 @@ func TestHistoryAndEventOrderAcrossStartAndRecovery(t *testing.T) {
 		t.Fatal(pending, before)
 	}
 	bindUsageRun(t, s, a, "turn")
-	if _, err := s.Operation(ctx, a.SessionID, "start", &a.RunID, &a.MessageID, nil); err != nil {
+	op, err := s.Operation(ctx, a.SessionID, "start", &a.RunID, &a.MessageID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A database clock step between admission and dispatch cannot reorder
+	// an already-served event or make its continuation skip the next row.
+	if _, err := s.Pool.Exec(ctx, "UPDATE operations SET created_at='2000-01-01' WHERE id=$1", op.ID); err != nil {
 		t.Fatal(err)
 	}
 	err = s.Mutate(ctx, a.SessionID, false, func(tx pgx.Tx, r *SessionRecord) error {
