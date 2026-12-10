@@ -47,58 +47,39 @@ func (q *Queries) HarnessEnvironmentForRuns(ctx context.Context, runIds []uuid.U
 
 const history = `-- name: History :many
 WITH objects AS (
-   SELECT DISTINCT ON(type, data->>'id') type, data FROM session_events
-   WHERE session_events.session_id = $7 AND sequence<=$8::bigint AND type IN ('message.updated', 'tool_call.updated', 'compaction.updated')
-   ORDER BY type, data->>'id', sequence DESC
-  ), positioned AS (
-   SELECT objects.type, objects.data, runs.number AS rn,
-    CASE WHEN objects.type = 'message.updated' AND objects.data->'position' = 'null'::jsonb
-       AND input_message.role = 'user' AND input_message.delivery_number <= start_message.delivery_number
-      THEN 0 WHEN objects.data->'position' = 'null'::jsonb THEN 1 ELSE 0 END AS unknown,
-    COALESCE((objects.data->'position'->>'item_index')::bigint,0)::bigint AS idx,
-    (objects.data->>'registered_sequence')::bigint AS seq
-   FROM objects JOIN runs ON runs.id = (objects.data->>'run_id')::uuid
-   LEFT JOIN messages input_message ON objects.type = 'message.updated' AND input_message.id = (objects.data->>'id')::uuid
-   LEFT JOIN LATERAL (
-     SELECT m.delivery_number FROM operations o JOIN messages m ON m.id = o.message_id
-     WHERE o.session_id = $7 AND o.run_id = runs.id AND o.kind = 'start'
-     ORDER BY o.created_at LIMIT 1
-   ) start_message ON true
-   WHERE ($9::uuid IS NULL OR runs.id = $9::uuid)
-  ) SELECT type, data, rn, unknown, idx, seq FROM positioned
-  WHERE ($1::boolean OR (rn, unknown, idx, seq)>($2::bigint, $3::bigint, $4::bigint, $5::bigint)) ORDER BY rn, unknown, idx, seq LIMIT $6::int
+    SELECT DISTINCT ON (type, data->>'id') type, data, sequence FROM session_events
+    WHERE session_id = $1 AND sequence <= $5::bigint
+      AND type IN ('message.updated','tool_call.updated','compaction.updated')
+      AND ($6::uuid IS NULL OR (data->>'run_id')::uuid = $6::uuid)
+    ORDER BY type, data->>'id', sequence DESC
+)
+SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
+FROM objects o JOIN history_event_order k ON k.session_id = $1 AND k.sequence = o.sequence
+WHERE $2::boolean OR k.sort_position > $3::bigint[]
+ORDER BY k.sort_position LIMIT $4::int
 `
 
 type HistoryParams struct {
-	FirstPage     bool       `json:"first_page"`
-	AfterRun      int64      `json:"after_run"`
-	AfterUnknown  int64      `json:"after_unknown"`
-	AfterIndex    int64      `json:"after_index"`
-	AfterSequence int64      `json:"after_sequence"`
-	PageLimit     int        `json:"page_limit"`
 	SessionID     uuid.UUID  `json:"session_id"`
+	FirstPage     bool       `json:"first_page"`
+	AfterPosition []int64    `json:"after_position"`
+	PageLimit     int        `json:"page_limit"`
 	Watermark     int64      `json:"watermark"`
 	RunID         *uuid.UUID `json:"run_id"`
 }
 
 type HistoryRow struct {
-	Type    string          `json:"type"`
-	Data    json.RawMessage `json:"data"`
-	Rn      int             `json:"rn"`
-	Unknown int32           `json:"unknown"`
-	Idx     int64           `json:"idx"`
-	Seq     int64           `json:"seq"`
+	Type         string          `json:"type"`
+	Data         json.RawMessage `json:"data"`
+	SortPosition []int64         `json:"sort_position"`
 }
 
 func (q *Queries) History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error) {
 	rows, err := q.db.Query(ctx, history,
-		arg.FirstPage,
-		arg.AfterRun,
-		arg.AfterUnknown,
-		arg.AfterIndex,
-		arg.AfterSequence,
-		arg.PageLimit,
 		arg.SessionID,
+		arg.FirstPage,
+		arg.AfterPosition,
+		arg.PageLimit,
 		arg.Watermark,
 		arg.RunID,
 	)
@@ -109,14 +90,7 @@ func (q *Queries) History(ctx context.Context, arg HistoryParams) ([]HistoryRow,
 	items := []HistoryRow{}
 	for rows.Next() {
 		var i HistoryRow
-		if err := rows.Scan(
-			&i.Type,
-			&i.Data,
-			&i.Rn,
-			&i.Unknown,
-			&i.Idx,
-			&i.Seq,
-		); err != nil {
+		if err := rows.Scan(&i.Type, &i.Data, &i.SortPosition); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -129,65 +103,45 @@ func (q *Queries) History(ctx context.Context, arg HistoryParams) ([]HistoryRow,
 
 const historyByExternalKey = `-- name: HistoryByExternalKey :many
 WITH objects AS (
-   SELECT e.type, e.data FROM messages m
-   CROSS JOIN LATERAL (
-     SELECT type, data FROM session_events
-     WHERE session_events.session_id = $7 AND type = 'message.updated'
-       AND data->>'id' = m.id::text AND sequence <= $8::bigint
-     ORDER BY sequence DESC LIMIT 1
-   ) e
-   WHERE m.session_id = $7 AND m.role = 'user'
-     AND m.external_key = $9::text
-  ), positioned AS (
-   SELECT objects.type, objects.data, runs.number AS rn,
-    CASE WHEN objects.type = 'message.updated' AND objects.data->'position' = 'null'::jsonb
-       AND input_message.role = 'user' AND input_message.delivery_number <= start_message.delivery_number
-      THEN 0 WHEN objects.data->'position' = 'null'::jsonb THEN 1 ELSE 0 END AS unknown,
-    COALESCE((objects.data->'position'->>'item_index')::bigint,0)::bigint AS idx,
-    (objects.data->>'registered_sequence')::bigint AS seq
-   FROM objects JOIN runs ON runs.id = (objects.data->>'run_id')::uuid
-   LEFT JOIN messages input_message ON objects.type = 'message.updated' AND input_message.id = (objects.data->>'id')::uuid
-   LEFT JOIN LATERAL (
-     SELECT m.delivery_number FROM operations o JOIN messages m ON m.id = o.message_id
-     WHERE o.session_id = $7 AND o.run_id = runs.id AND o.kind = 'start'
-     ORDER BY o.created_at LIMIT 1
-   ) start_message ON true
-   WHERE ($10::uuid IS NULL OR runs.id = $10::uuid)
-  ) SELECT type, data, rn, unknown, idx, seq FROM positioned
-  WHERE ($1::boolean OR (rn, unknown, idx, seq)>($2::bigint, $3::bigint, $4::bigint, $5::bigint)) ORDER BY rn, unknown, idx, seq LIMIT $6::int
+    SELECT e.type, e.data, e.sequence FROM messages m
+    CROSS JOIN LATERAL (
+        SELECT type, data, sequence FROM session_events
+        WHERE session_id = $1 AND type = 'message.updated'
+          AND data->>'id' = m.id::text AND sequence <= $5::bigint
+        ORDER BY sequence DESC LIMIT 1
+    ) e
+    WHERE m.session_id = $1 AND m.role = 'user'
+      AND m.external_key = $6::text
+      AND ($7::uuid IS NULL OR m.run_id = $7::uuid)
+)
+SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
+FROM objects o JOIN history_event_order k ON k.session_id = $1 AND k.sequence = o.sequence
+WHERE $2::boolean OR k.sort_position > $3::bigint[]
+ORDER BY k.sort_position LIMIT $4::int
 `
 
 type HistoryByExternalKeyParams struct {
-	FirstPage          bool       `json:"first_page"`
-	AfterRun           int64      `json:"after_run"`
-	AfterUnknown       int64      `json:"after_unknown"`
-	AfterIndex         int64      `json:"after_index"`
-	AfterSequence      int64      `json:"after_sequence"`
-	PageLimit          int        `json:"page_limit"`
 	SessionID          uuid.UUID  `json:"session_id"`
+	FirstPage          bool       `json:"first_page"`
+	AfterPosition      []int64    `json:"after_position"`
+	PageLimit          int        `json:"page_limit"`
 	Watermark          int64      `json:"watermark"`
 	MessageExternalKey string     `json:"message_external_key"`
 	RunID              *uuid.UUID `json:"run_id"`
 }
 
 type HistoryByExternalKeyRow struct {
-	Type    string          `json:"type"`
-	Data    json.RawMessage `json:"data"`
-	Rn      int             `json:"rn"`
-	Unknown int32           `json:"unknown"`
-	Idx     int64           `json:"idx"`
-	Seq     int64           `json:"seq"`
+	Type         string          `json:"type"`
+	Data         json.RawMessage `json:"data"`
+	SortPosition []int64         `json:"sort_position"`
 }
 
 func (q *Queries) HistoryByExternalKey(ctx context.Context, arg HistoryByExternalKeyParams) ([]HistoryByExternalKeyRow, error) {
 	rows, err := q.db.Query(ctx, historyByExternalKey,
-		arg.FirstPage,
-		arg.AfterRun,
-		arg.AfterUnknown,
-		arg.AfterIndex,
-		arg.AfterSequence,
-		arg.PageLimit,
 		arg.SessionID,
+		arg.FirstPage,
+		arg.AfterPosition,
+		arg.PageLimit,
 		arg.Watermark,
 		arg.MessageExternalKey,
 		arg.RunID,
@@ -199,14 +153,7 @@ func (q *Queries) HistoryByExternalKey(ctx context.Context, arg HistoryByExterna
 	items := []HistoryByExternalKeyRow{}
 	for rows.Next() {
 		var i HistoryByExternalKeyRow
-		if err := rows.Scan(
-			&i.Type,
-			&i.Data,
-			&i.Rn,
-			&i.Unknown,
-			&i.Idx,
-			&i.Seq,
-		); err != nil {
+		if err := rows.Scan(&i.Type, &i.Data, &i.SortPosition); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -380,7 +327,18 @@ func (q *Queries) ListAllRunsDesc(ctx context.Context, arg ListAllRunsDescParams
 }
 
 const listEvents = `-- name: ListEvents :many
-SELECT sequence::text, session_id, type, created_at, data FROM session_events WHERE session_id = $1 AND sequence>$2 ORDER BY session_events.sequence LIMIT $3::int
+WITH page AS (
+    SELECT e.sequence, e.session_id, e.type, e.created_at, e.data FROM session_events e
+    WHERE e.session_id = $1 AND e.sequence > $2 ORDER BY e.sequence LIMIT $3::int
+)
+SELECT p.sequence::text AS sequence, p.session_id, p.type, p.created_at, p.data, k.sort_position::bigint[] AS sort_position
+FROM page p
+LEFT JOIN LATERAL (
+    SELECT sort_position FROM history_event_order
+    WHERE session_id = p.session_id AND sequence = p.sequence
+    LIMIT 1
+) k ON true
+ORDER BY p.sequence
 `
 
 type ListEventsParams struct {
@@ -390,11 +348,12 @@ type ListEventsParams struct {
 }
 
 type ListEventsRow struct {
-	Sequence  string          `json:"sequence"`
-	SessionID uuid.UUID       `json:"session_id"`
-	Type      string          `json:"type"`
-	CreatedAt time.Time       `json:"created_at"`
-	Data      json.RawMessage `json:"data"`
+	Sequence     string          `json:"sequence"`
+	SessionID    uuid.UUID       `json:"session_id"`
+	Type         string          `json:"type"`
+	CreatedAt    time.Time       `json:"created_at"`
+	Data         json.RawMessage `json:"data"`
+	SortPosition []int64         `json:"sort_position"`
 }
 
 func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListEventsRow, error) {
@@ -412,6 +371,7 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]ListE
 			&i.Type,
 			&i.CreatedAt,
 			&i.Data,
+			&i.SortPosition,
 		); err != nil {
 			return nil, err
 		}

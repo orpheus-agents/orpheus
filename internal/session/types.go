@@ -282,6 +282,7 @@ type Compaction struct {
 }
 
 type HistoryItem struct {
+	SortKey    string      `json:"sort_key"`
 	Compaction *Compaction `json:"compaction,omitzero"`
 	Type       string      `json:"type"`
 	Message    *Message    `json:"message,omitzero"`
@@ -292,6 +293,7 @@ type HistoryPage struct {
 	EventCursor string `json:"event_cursor"`
 }
 type Event struct {
+	SortKey   string          `json:"sort_key,omitzero"`
 	ID        string          `json:"id"`
 	SessionID uuid.UUID       `json:"session_id"`
 	Type      string          `json:"type"`

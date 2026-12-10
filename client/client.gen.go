@@ -1291,10 +1291,13 @@ type CompactionEvent struct {
 	CreatedAt time.Time `json:"created_at"`
 
 	// Data Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
-	Data      Compaction          `json:"data"`
-	ID        string              `json:"id"`
-	SessionID openapi_types.UUID  `json:"session_id"`
-	Type      CompactionEventType `json:"type"`
+	Data      Compaction         `json:"data"`
+	ID        string             `json:"id"`
+	SessionID openapi_types.UUID `json:"session_id"`
+
+	// SortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+	SortKey HistorySortKey      `json:"sort_key"`
+	Type    CompactionEventType `json:"type"`
 }
 
 // CompactionEventType defines model for CompactionEvent.Type.
@@ -1303,8 +1306,11 @@ type CompactionEventType string
 // CompactionItem defines model for CompactionItem.
 type CompactionItem struct {
 	// Compaction Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
-	Compaction Compaction         `json:"compaction"`
-	Type       CompactionItemType `json:"type"`
+	Compaction Compaction `json:"compaction"`
+
+	// SortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+	SortKey HistorySortKey     `json:"sort_key"`
+	Type    CompactionItemType `json:"type"`
 }
 
 // CompactionItemType defines model for CompactionItem.Type.
@@ -1468,6 +1474,9 @@ type HistoryPage struct {
 type HistoryPage_Items_Item struct {
 	union json.RawMessage
 }
+
+// HistorySortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+type HistorySortKey = string
 
 // HookResult defines model for HookResult.
 type HookResult struct {
@@ -1644,7 +1653,10 @@ type MessageEvent struct {
 	Data      Message            `json:"data"`
 	ID        string             `json:"id"`
 	SessionID openapi_types.UUID `json:"session_id"`
-	Type      MessageEventType   `json:"type"`
+
+	// SortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+	SortKey HistorySortKey   `json:"sort_key"`
+	Type    MessageEventType `json:"type"`
 }
 
 // MessageEventType defines model for MessageEvent.Type.
@@ -1652,7 +1664,10 @@ type MessageEventType string
 
 // MessageItem defines model for MessageItem.
 type MessageItem struct {
-	Message Message         `json:"message"`
+	Message Message `json:"message"`
+
+	// SortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+	SortKey HistorySortKey  `json:"sort_key"`
 	Type    MessageItemType `json:"type"`
 }
 
@@ -1979,7 +1994,10 @@ type ToolCallEvent struct {
 	Data      ToolCall           `json:"data"`
 	ID        string             `json:"id"`
 	SessionID openapi_types.UUID `json:"session_id"`
-	Type      ToolCallEventType  `json:"type"`
+
+	// SortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+	SortKey HistorySortKey    `json:"sort_key"`
+	Type    ToolCallEventType `json:"type"`
 }
 
 // ToolCallEventType defines model for ToolCallEvent.Type.
@@ -1987,8 +2005,10 @@ type ToolCallEventType string
 
 // ToolItem defines model for ToolItem.
 type ToolItem struct {
-	ToolCall ToolCall     `json:"tool_call"`
-	Type     ToolItemType `json:"type"`
+	// SortKey Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
+	SortKey  HistorySortKey `json:"sort_key"`
+	ToolCall ToolCall       `json:"tool_call"`
+	Type     ToolItemType   `json:"type"`
 }
 
 // ToolItemType defines model for ToolItem.Type.
