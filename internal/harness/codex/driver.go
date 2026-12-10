@@ -23,7 +23,7 @@ type Driver struct {
 	outputs         map[string]Output
 	thread          *Thread
 	readAt          time.Time
-	orders          map[string]int64
+	orders          map[string]itemOrder
 	commands        map[string]json.RawMessage
 	indexLoaded     bool
 	journalIDs      map[string]bool
@@ -34,7 +34,7 @@ type Driver struct {
 }
 
 func New(s harness.Sandbox, timeout time.Duration, limit int, redactor *diagnostic.Redactor) *Driver {
-	return &Driver{rpc: NewRPC(s, timeout, redactor), limit: limit, completed: map[string]bool{}, outputs: map[string]Output{}, orders: map[string]int64{}, commands: map[string]json.RawMessage{}, journalIDs: map[string]bool{}, recovered: map[string]NativeTurn{}}
+	return &Driver{rpc: NewRPC(s, timeout, redactor), limit: limit, completed: map[string]bool{}, outputs: map[string]Output{}, orders: map[string]itemOrder{}, commands: map[string]json.RawMessage{}, journalIDs: map[string]bool{}, recovered: map[string]NativeTurn{}}
 }
 
 var _ harness.Driver = (*Driver)(nil)
@@ -272,7 +272,7 @@ func (d *Driver) rememberCompaction(marker journalItem) {
 	turn.ID = marker.TurnID
 	turn.Items = mergeItem(turn.Items, NativeItem{ID: marker.ID, Type: "compaction"}, false)
 	d.recovered[turn.ID] = turn
-	d.orders[marker.ID] = marker.StartedAtMS
+	d.orders[marker.ID] = itemOrder{marker.StartedAtMS, marker.Offset}
 }
 
 func (d *Driver) mergeRecovered() {
@@ -340,7 +340,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 					for _, item := range d.thread.Turns[previous].Items {
 						// A cached message may only be an item/started placeholder.
 						// Its ID must not hide missing final text from journal recovery.
-						if item.Type == "agentMessage" {
+						if item.Type == "agentMessage" || item.Type == "contextCompaction" {
 							continue
 						}
 						turn.Items = mergeItem(turn.Items, item, false)
@@ -391,8 +391,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				case "output":
 					d.outputs[item.ID] = item.Output
 				case "order":
-					if previous, exists := d.orders[item.ID]; !exists || item.StartedAtMS < previous {
-						d.orders[item.ID] = item.StartedAtMS
+					order := itemOrder{item.StartedAtMS, item.Offset}
+					if previous, exists := d.orders[item.ID]; !exists || slices.Compare(order[:], previous[:]) < 0 {
+						d.orders[item.ID] = order
 					}
 				case "command":
 					d.commands[item.ID] = item.Argv

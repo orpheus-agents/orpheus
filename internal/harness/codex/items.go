@@ -124,7 +124,72 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
 var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
 
-func Normalize(thread Thread, completed map[string]bool, outputs map[string]Output, limit int, orders map[string]int64, commands map[string]json.RawMessage) harness.Snapshot {
+// A Legacy thread/read supplies compaction slots between compatibility
+// messages, whose synthetic IDs may not have corresponding journal times.
+// Place the committed markers in those slots before assigning item indexes.
+func orderedItems(native []NativeItem, orders map[string]itemOrder) []NativeItem {
+	items := make([]NativeItem, 0, len(native))
+	var markers []NativeItem
+	hasSlots, untimed := false, false
+	for _, item := range native {
+		if item.Type == "contextCompaction" {
+			hasSlots = true
+			items = append(items, item)
+			continue
+		}
+		if item.Type != "userMessage" && item.Type != "agentMessage" && !slices.Contains(toolKinds, item.Type) && !slices.Contains(internalKinds, item.Type) {
+			continue
+		}
+		items = append(items, item)
+		if item.Type == "compaction" {
+			markers = append(markers, item)
+		}
+		if _, ok := orders[item.ID]; !ok {
+			untimed = true
+		}
+	}
+	if hasSlots && untimed && len(markers) > 0 {
+		slices.SortFunc(markers, func(a, b NativeItem) int { return strings.Compare(a.ID, b.ID) })
+		positioned := make([]NativeItem, 0, len(items))
+		for _, item := range items {
+			switch item.Type {
+			case "contextCompaction":
+				if len(markers) > 0 {
+					positioned = append(positioned, markers[0])
+					markers = markers[1:]
+				}
+			case "compaction":
+				continue
+			default:
+				positioned = append(positioned, item)
+			}
+		}
+		return append(positioned, markers...)
+	}
+	items = slices.DeleteFunc(items, func(item NativeItem) bool { return item.Type == "contextCompaction" })
+	if len(orders) > 0 {
+		slices.SortStableFunc(items, func(a, b NativeItem) int {
+			at, aok := orders[a.ID]
+			bt, bok := orders[b.ID]
+			if !aok && !bok {
+				return 0
+			}
+			if !aok {
+				return 1
+			}
+			if !bok {
+				return -1
+			}
+			if at != bt {
+				return slices.Compare(at[:], bt[:])
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
+	return items
+}
+
+func Normalize(thread Thread, completed map[string]bool, outputs map[string]Output, limit int, orders map[string]itemOrder, commands map[string]json.RawMessage) harness.Snapshot {
 	snapshot := harness.Snapshot{Turns: []harness.Turn{}}
 	for _, native := range thread.Turns {
 		status := map[string]session.Status{"inProgress": session.Running, "completed": session.Completed, "failed": session.Failed, "interrupted": session.Cancelled}[native.Status]
@@ -142,34 +207,7 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				}
 			}
 		}
-		items := make([]NativeItem, 0, len(native.Items))
-		for _, item := range native.Items {
-			if item.Type == "userMessage" || item.Type == "agentMessage" || slices.Contains(toolKinds, item.Type) || slices.Contains(internalKinds, item.Type) {
-				items = append(items, item)
-			}
-		}
-		if len(orders) > 0 {
-			slices.SortStableFunc(items, func(a, b NativeItem) int {
-				at, aok := orders[a.ID]
-				bt, bok := orders[b.ID]
-				if !aok && !bok {
-					return 0
-				}
-				if !aok {
-					return 1
-				}
-				if !bok {
-					return -1
-				}
-				if at < bt {
-					return -1
-				}
-				if at > bt {
-					return 1
-				}
-				return strings.Compare(a.ID, b.ID)
-			})
-		}
+		items := orderedItems(native.Items, orders)
 		for index, item := range items {
 			projected := harness.Item{NativeID: item.ID, Index: index, Status: "unknown", Completeness: "unknown"}
 			switch item.Type {

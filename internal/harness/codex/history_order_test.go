@@ -86,7 +86,67 @@ func TestLateCompletionKeepsFirstJournalTimeAcrossBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if driver.orders["search"] != 1791811669635 || snapshot.Turns[0].Items[1].NativeID != "search" {
-		t.Fatalf("late completion moved search: %+v, order=%d", snapshot.Turns[0].Items, driver.orders["search"])
+	if driver.orders["search"][0] != 1791811669635 || snapshot.Turns[0].Items[1].NativeID != "search" {
+		t.Fatalf("late completion moved search: %+v, order=%v", snapshot.Turns[0].Items, driver.orders["search"])
+	}
+}
+
+func TestLegacyCompactionsKeepTheirRPCSlots(t *testing.T) {
+	turn := NativeTurn{ID: "turn", Status: "completed", Items: []NativeItem{
+		{ID: "input", Type: "userMessage"}, {ID: "progress", Type: "agentMessage"},
+		{ID: "item-3", Type: "contextCompaction"}, {ID: "tool", Type: "commandExecution"},
+		{ID: "item-5", Type: "contextCompaction"}, {ID: "answer", Type: "agentMessage"},
+	}}
+	driver := New(nil, 0, 1024, nil)
+	driver.thread = &Thread{Turns: []NativeTurn{turn}}
+	driver.orders["tool"] = itemOrder{20, 200}
+	for _, marker := range []journalItem{
+		{TurnID: "turn", ID: "compacted-00000000000000001000", StartedAtMS: 30},
+		{TurnID: "turn", ID: "compacted-00000000000000000099", StartedAtMS: 10},
+	} {
+		driver.rememberCompaction(marker)
+	}
+	driver.mergeRecovered()
+	items := driver.normalize().Turns[0].Items
+	want := []string{"input", "progress", "compacted-00000000000000000099", "tool", "compacted-00000000000000001000", "answer"}
+	if len(items) != len(want) {
+		t.Fatal(items)
+	}
+	for i, item := range items {
+		if item.NativeID != want[i] || item.Index != i {
+			t.Fatalf("item %d: %+v", i, item)
+		}
+	}
+}
+
+func TestCompactionAndMessagesAtSameMillisecond(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	raw := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}
+{"type":"event_msg","timestamp":"2026-12-10T12:00:00Z","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"AgentMessage","id":"z-before","content":[{"text":"before"}]}}}
+{"type":"compacted","timestamp":"2026-12-10T12:00:00Z","payload":{"message":"private"}}
+{"type":"event_msg","timestamp":"2026-12-10T12:00:00Z","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"AgentMessage","id":"a-after","content":[{"text":"after"}]}}}
+`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var history offlineHistory
+	if err := readNative(t.Context(), &testBox{}, "offline", path, 0, 1024, &history); err != nil {
+		t.Fatal(err)
+	}
+	items := history.Turns[0].Items
+	if len(items) != 3 || items[0].ID != "z-before" || items[1].Type != "compaction" || items[2].ID != "a-after" {
+		t.Fatal(items)
+	}
+	history.Path = &path
+	for _, offset := range []int64{0, int64(len(raw))} {
+		driver, _, _ := fixtureDriver(t, &history.Thread)
+		snap, err := driver.Snapshot(t.Context(), "thread", &path, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := snap.Turns[0].Items
+		if len(got) != 3 || got[0].NativeID != items[0].ID || got[1].NativeID != items[1].ID || got[2].NativeID != items[2].ID {
+			t.Fatal(got)
+		}
 	}
 }

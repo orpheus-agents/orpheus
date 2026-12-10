@@ -183,12 +183,12 @@ class ReaderTests(unittest.TestCase):
         records = [json.loads(line) for line in path.read_text().splitlines()]
         journal, size = self.read(records, mode="journal")
         orders = {
-            item["id"]: item["started_at_ms"]
+            item["id"]: [item["started_at_ms"], item["offset"]]
             for item in journal["items"]
             if item["type"] == "order"
         }
-        self.assertEqual(orders["search"], 1791811669635)
-        self.assertEqual(orders["open"], 1791811686523)
+        self.assertEqual(orders["search"][0], 1791811669635)
+        self.assertEqual(orders["open"][0], 1791811686523)
         index, _ = self.read(records, mode="index", offset=size)
         self.assertEqual(index["orders"], orders)
 
@@ -233,7 +233,7 @@ class ReaderTests(unittest.TestCase):
             ["later", "search"],
         )
         index, _ = self.read(records, mode="index", offset=total)
-        self.assertEqual(index["orders"]["search"], 1791811669635)
+        self.assertEqual(index["orders"]["search"][0], 1791811669635)
         offline, _ = self.read(records)
         self.assertEqual(
             [i["id"] for i in offline["turns"][0]["items"]], ["search", "later"]

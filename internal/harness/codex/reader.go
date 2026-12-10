@@ -15,7 +15,11 @@ import (
 //go:embed native_reader.py
 var readerSource string
 
+// itemOrder compares native start time in milliseconds, then rollout byte offset.
+type itemOrder [2]int64
+
 type journalItem struct {
+	Offset      int64           `json:"offset"`
 	TurnID      string          `json:"turn_id"`
 	Type        string          `json:"type"`
 	ID          string          `json:"id"`
@@ -30,7 +34,7 @@ type journalBatch struct {
 }
 type journalIndex struct {
 	Compactions []journalItem              `json:"compactions"`
-	Orders      map[string]int64           `json:"orders"`
+	Orders      map[string]itemOrder       `json:"orders"`
 	Commands    map[string]json.RawMessage `json:"commands"`
 	Completed   []string                   `json:"completed"`
 }

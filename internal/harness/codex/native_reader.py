@@ -277,7 +277,8 @@ def compaction(record, offset, turn):
     return {
         "type": "compaction",
         "turn_id": turn,
-        "id": f"compacted-{offset}",
+        "offset": offset,
+        "id": f"compacted-{offset:020d}",
         "started_at_ms": item_time(record),
     }
 
@@ -322,6 +323,7 @@ def journal():
                     items.append(
                         {
                             "type": "order",
+                            "offset": offset,
                             "id": item["id"],
                             "started_at_ms": started,
                         }
@@ -384,7 +386,8 @@ def index():
         item = payload["item"]
         started = item_time(record)
         if item["type"] in ITEM_TYPES and started is not None:
-            orders[item["id"]] = min(orders.get(item["id"], started), started)
+            order = (started, offset)
+            orders[item["id"]] = min(orders.get(item["id"], order), order)
         if payload["type"] != "item_completed":
             continue
         if item["type"] in VISIBLE_TYPES:
@@ -416,7 +419,7 @@ def offline():
             if record["type"] == "compacted" and current in turns:
                 marker = compaction(record, offset, current)
                 ident = marker["id"]
-                orders[(current, ident)] = (item_time(record, sequence), ident)
+                orders[(current, ident)] = (item_time(record, sequence), offset)
                 turns[current]["items"][ident] = {"id": ident, "type": "compaction"}
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
@@ -431,7 +434,7 @@ def offline():
                     if item["type"] in ITEM_TYPES:
                         ident = item["id"]
                         key = (tid, ident)
-                        order = (item_time(record, sequence), ident)
+                        order = (item_time(record, sequence), offset)
                         orders[key] = min(orders.get(key, order), order)
                         turns[tid]["items"][ident] = project(item)
                         if kind == "item_completed":

@@ -280,7 +280,7 @@ func TestCapturedLiveAndOfflineParity(t *testing.T) {
 			}
 			completed := map[string]bool{}
 			outputs := map[string]Output{}
-			orders := map[string]int64{}
+			orders := map[string]itemOrder{}
 			commands := map[string]json.RawMessage{}
 			for _, item := range journal.Items {
 				switch item.Type {
@@ -289,7 +289,7 @@ func TestCapturedLiveAndOfflineParity(t *testing.T) {
 				case "output":
 					outputs[item.ID] = item.Output
 				case "order":
-					orders[item.ID] = item.StartedAtMS
+					orders[item.ID] = itemOrder{item.StartedAtMS, item.Offset}
 				case "command":
 					commands[item.ID] = item.Argv
 				}
