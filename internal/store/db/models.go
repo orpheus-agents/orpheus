@@ -38,12 +38,6 @@ type BrowserSession struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
-type HistoryEventOrder struct {
-	SessionID    uuid.UUID   `json:"session_id"`
-	Sequence     int64       `json:"sequence"`
-	SortPosition interface{} `json:"sort_position"`
-}
-
 type HookExecution struct {
 	ID                 uuid.UUID       `json:"id"`
 	SessionID          uuid.UUID       `json:"session_id"`

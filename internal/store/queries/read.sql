@@ -101,41 +101,37 @@ WITH page AS (
 )
 SELECT p.sequence::text AS sequence, p.session_id, p.type, p.created_at, p.data, k.sort_position::bigint[] AS sort_position
 FROM page p
-LEFT JOIN LATERAL (
-    SELECT sort_position FROM history_event_order
-    WHERE session_id = p.session_id AND sequence = p.sequence
-    LIMIT 1
-) k ON true
+LEFT JOIN LATERAL history_event_order(p.type, p.data) k ON true
 ORDER BY p.sequence;
 
 -- name: History :many
 WITH objects AS (
-    SELECT DISTINCT ON (type, data->>'id') type, data, sequence FROM session_events
+    SELECT DISTINCT ON (type, data->>'id') type, data FROM session_events
     WHERE session_id = sqlc.arg(session_id) AND sequence <= sqlc.arg(watermark)::bigint
       AND type IN ('message.updated','tool_call.updated','compaction.updated')
       AND (sqlc.narg(run_id)::uuid IS NULL OR (data->>'run_id')::uuid = sqlc.narg(run_id)::uuid)
     ORDER BY type, data->>'id', sequence DESC
 )
 SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
-FROM objects o JOIN history_event_order k ON k.session_id = sqlc.arg(session_id) AND k.sequence = o.sequence
+FROM objects o CROSS JOIN LATERAL history_event_order(o.type, o.data) k
 WHERE sqlc.arg(first_page)::boolean OR k.sort_position > sqlc.arg(after_position)::bigint[]
 ORDER BY k.sort_position LIMIT sqlc.arg(page_limit)::int;
 
 -- name: HistoryByExternalKey :many
 WITH objects AS (
-    SELECT e.type, e.data, e.sequence FROM messages m
+    SELECT e.type, e.data FROM messages m
     CROSS JOIN LATERAL (
-        SELECT type, data, sequence FROM session_events
-        WHERE session_id = sqlc.arg(session_id) AND type = 'message.updated'
-          AND data->>'id' = m.id::text AND sequence <= sqlc.arg(watermark)::bigint
-        ORDER BY sequence DESC LIMIT 1
+        SELECT v.type, v.data FROM session_events v
+        WHERE v.session_id = sqlc.arg(session_id) AND v.type = 'message.updated'
+          AND v.data->>'id' = m.id::text AND v.sequence <= sqlc.arg(watermark)::bigint
+        ORDER BY v.sequence DESC LIMIT 1
     ) e
     WHERE m.session_id = sqlc.arg(session_id) AND m.role = 'user'
       AND m.external_key = sqlc.arg(message_external_key)::text
       AND (sqlc.narg(run_id)::uuid IS NULL OR m.run_id = sqlc.narg(run_id)::uuid)
 )
 SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
-FROM objects o JOIN history_event_order k ON k.session_id = sqlc.arg(session_id) AND k.sequence = o.sequence
+FROM objects o CROSS JOIN LATERAL history_event_order(o.type, o.data) k
 WHERE sqlc.arg(first_page)::boolean OR k.sort_position > sqlc.arg(after_position)::bigint[]
 ORDER BY k.sort_position LIMIT sqlc.arg(page_limit)::int;
 

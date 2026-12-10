@@ -47,23 +47,23 @@ func (q *Queries) HarnessEnvironmentForRuns(ctx context.Context, runIds []uuid.U
 
 const history = `-- name: History :many
 WITH objects AS (
-    SELECT DISTINCT ON (type, data->>'id') type, data, sequence FROM session_events
-    WHERE session_id = $1 AND sequence <= $5::bigint
+    SELECT DISTINCT ON (type, data->>'id') type, data FROM session_events
+    WHERE session_id = $4 AND sequence <= $5::bigint
       AND type IN ('message.updated','tool_call.updated','compaction.updated')
       AND ($6::uuid IS NULL OR (data->>'run_id')::uuid = $6::uuid)
     ORDER BY type, data->>'id', sequence DESC
 )
 SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
-FROM objects o JOIN history_event_order k ON k.session_id = $1 AND k.sequence = o.sequence
-WHERE $2::boolean OR k.sort_position > $3::bigint[]
-ORDER BY k.sort_position LIMIT $4::int
+FROM objects o CROSS JOIN LATERAL history_event_order(o.type, o.data) k
+WHERE $1::boolean OR k.sort_position > $2::bigint[]
+ORDER BY k.sort_position LIMIT $3::int
 `
 
 type HistoryParams struct {
-	SessionID     uuid.UUID  `json:"session_id"`
 	FirstPage     bool       `json:"first_page"`
 	AfterPosition []int64    `json:"after_position"`
 	PageLimit     int        `json:"page_limit"`
+	SessionID     uuid.UUID  `json:"session_id"`
 	Watermark     int64      `json:"watermark"`
 	RunID         *uuid.UUID `json:"run_id"`
 }
@@ -76,10 +76,10 @@ type HistoryRow struct {
 
 func (q *Queries) History(ctx context.Context, arg HistoryParams) ([]HistoryRow, error) {
 	rows, err := q.db.Query(ctx, history,
-		arg.SessionID,
 		arg.FirstPage,
 		arg.AfterPosition,
 		arg.PageLimit,
+		arg.SessionID,
 		arg.Watermark,
 		arg.RunID,
 	)
@@ -103,28 +103,28 @@ func (q *Queries) History(ctx context.Context, arg HistoryParams) ([]HistoryRow,
 
 const historyByExternalKey = `-- name: HistoryByExternalKey :many
 WITH objects AS (
-    SELECT e.type, e.data, e.sequence FROM messages m
+    SELECT e.type, e.data FROM messages m
     CROSS JOIN LATERAL (
-        SELECT type, data, sequence FROM session_events
-        WHERE session_id = $1 AND type = 'message.updated'
-          AND data->>'id' = m.id::text AND sequence <= $5::bigint
-        ORDER BY sequence DESC LIMIT 1
+        SELECT v.type, v.data FROM session_events v
+        WHERE v.session_id = $4 AND v.type = 'message.updated'
+          AND v.data->>'id' = m.id::text AND v.sequence <= $5::bigint
+        ORDER BY v.sequence DESC LIMIT 1
     ) e
-    WHERE m.session_id = $1 AND m.role = 'user'
+    WHERE m.session_id = $4 AND m.role = 'user'
       AND m.external_key = $6::text
       AND ($7::uuid IS NULL OR m.run_id = $7::uuid)
 )
 SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
-FROM objects o JOIN history_event_order k ON k.session_id = $1 AND k.sequence = o.sequence
-WHERE $2::boolean OR k.sort_position > $3::bigint[]
-ORDER BY k.sort_position LIMIT $4::int
+FROM objects o CROSS JOIN LATERAL history_event_order(o.type, o.data) k
+WHERE $1::boolean OR k.sort_position > $2::bigint[]
+ORDER BY k.sort_position LIMIT $3::int
 `
 
 type HistoryByExternalKeyParams struct {
-	SessionID          uuid.UUID  `json:"session_id"`
 	FirstPage          bool       `json:"first_page"`
 	AfterPosition      []int64    `json:"after_position"`
 	PageLimit          int        `json:"page_limit"`
+	SessionID          uuid.UUID  `json:"session_id"`
 	Watermark          int64      `json:"watermark"`
 	MessageExternalKey string     `json:"message_external_key"`
 	RunID              *uuid.UUID `json:"run_id"`
@@ -138,10 +138,10 @@ type HistoryByExternalKeyRow struct {
 
 func (q *Queries) HistoryByExternalKey(ctx context.Context, arg HistoryByExternalKeyParams) ([]HistoryByExternalKeyRow, error) {
 	rows, err := q.db.Query(ctx, historyByExternalKey,
-		arg.SessionID,
 		arg.FirstPage,
 		arg.AfterPosition,
 		arg.PageLimit,
+		arg.SessionID,
 		arg.Watermark,
 		arg.MessageExternalKey,
 		arg.RunID,
@@ -333,11 +333,7 @@ WITH page AS (
 )
 SELECT p.sequence::text AS sequence, p.session_id, p.type, p.created_at, p.data, k.sort_position::bigint[] AS sort_position
 FROM page p
-LEFT JOIN LATERAL (
-    SELECT sort_position FROM history_event_order
-    WHERE session_id = p.session_id AND sequence = p.sequence
-    LIMIT 1
-) k ON true
+LEFT JOIN LATERAL history_event_order(p.type, p.data) k ON true
 ORDER BY p.sequence
 `
 
