@@ -23,6 +23,7 @@ type Driver struct {
 	outputs         map[string]Output
 	thread          *Thread
 	readAt          time.Time
+	legacy          legacyMessageOrders
 	orders          map[string]itemOrder
 	commands        map[string]json.RawMessage
 	indexLoaded     bool
@@ -255,6 +256,9 @@ func (d *Driver) Interrupt(ctx context.Context, thread, turn string) error {
 }
 func (d *Driver) Close() error { return d.rpc.Close() }
 func (d *Driver) normalize() harness.Snapshot {
+	for _, turn := range d.thread.Turns {
+		d.legacy.apply(turn, d.orders)
+	}
 	return Normalize(*d.thread, d.completed, d.outputs, d.limit, d.orders, d.commands)
 }
 func mergeItem(items []NativeItem, item NativeItem, replace bool) []NativeItem {
@@ -323,6 +327,44 @@ func (d *Driver) readThread(ctx context.Context, thread string) error {
 	return nil
 }
 
+func (d *Driver) readJournal(ctx context.Context, path string, offset int64) (int64, bool, error) {
+	sawCompaction := false
+	for {
+		var batch journalBatch
+		if err := readNative(ctx, d.rpc.sandbox, "journal", path, offset, d.limit, &batch); err != nil {
+			d.rpc.markDirty()
+			return offset, false, err
+		}
+		previous := offset
+		offset = batch.Offset
+		for _, item := range batch.Items {
+			switch item.Type {
+			case "legacy_turn", "user_message", "agent_message":
+				d.legacy.observe(item)
+			case "compaction":
+				d.rememberCompaction(item)
+				sawCompaction = true
+			case "completed":
+				d.completed[item.ID] = true
+				d.journalIDs[item.ID] = true
+			case "output":
+				d.outputs[item.ID] = item.Output
+			case "order":
+				order := itemOrder{item.StartedAtMS, item.Offset}
+				if previous, exists := d.orders[item.ID]; !exists || slices.Compare(order[:], previous[:]) < 0 {
+					d.orders[item.ID] = order
+				}
+			case "command":
+				d.commands[item.ID] = item.Argv
+			}
+		}
+		if offset == previous || batch.Exhausted {
+			break
+		}
+	}
+	return offset, sawCompaction, nil
+}
+
 func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
 	snapshot, err := d.snapshot(ctx, thread, path, offset)
 	if errors.Is(err, errResponseTooLarge) {
@@ -368,6 +410,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			if err := readNative(ctx, d.rpc.sandbox, "index", *path, offset, d.limit, &index); err != nil {
 				return harness.Snapshot{}, err
 			}
+			for _, item := range index.Legacy {
+				d.legacy.observe(item)
+			}
 			maps.Copy(d.orders, index.Orders)
 			maps.Copy(d.commands, index.Commands)
 			for _, marker := range index.Compactions {
@@ -382,37 +427,12 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 		d.indexLoaded = true
 	}
 	if path != nil && (full || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "item/completed" || n.Method == "turn/completed" })) {
-		for {
-			var batch journalBatch
-			if err := readNative(ctx, d.rpc.sandbox, "journal", *path, offset, d.limit, &batch); err != nil {
-				d.rpc.markDirty()
-				return harness.Snapshot{}, err
-			}
-			previous := offset
-			offset = batch.Offset
-			for _, item := range batch.Items {
-				switch item.Type {
-				case "compaction":
-					d.rememberCompaction(item)
-					sawCompaction = true
-				case "completed":
-					d.completed[item.ID] = true
-					d.journalIDs[item.ID] = true
-				case "output":
-					d.outputs[item.ID] = item.Output
-				case "order":
-					order := itemOrder{item.StartedAtMS, item.Offset}
-					if previous, exists := d.orders[item.ID]; !exists || slices.Compare(order[:], previous[:]) < 0 {
-						d.orders[item.ID] = order
-					}
-				case "command":
-					d.commands[item.ID] = item.Argv
-				}
-			}
-			if offset == previous || batch.Exhausted {
-				break
-			}
+		next, compacted, err := d.readJournal(ctx, *path, offset)
+		if err != nil {
+			return harness.Snapshot{}, err
 		}
+		offset = next
+		sawCompaction = sawCompaction || compacted
 	}
 	// Read the native turn after observing the committed journal suffix.
 	// Legacy compatibility items cannot be aligned by their RPC IDs.
@@ -420,6 +440,13 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 		if err := d.readThread(ctx, thread); err != nil {
 			return harness.Snapshot{}, err
 		}
+		// The RPC response can advance to a terminal turn. Cover that
+		// observation before the worker can finish and retire the sandbox.
+		next, _, err := d.readJournal(ctx, *path, offset)
+		if err != nil {
+			return harness.Snapshot{}, err
+		}
+		offset = next
 		full = true
 	}
 	for _, n := range notifications {

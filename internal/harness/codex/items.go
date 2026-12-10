@@ -124,6 +124,62 @@ func Bounded(value json.RawMessage, limit int, exit *int, incomplete bool) Outpu
 var toolKinds = []string{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"}
 var internalKinds = []string{"reasoning", "plan", "compaction", "enteredReviewMode", "exitedReviewMode"}
 
+// Legacy assigns item-N IDs to user_message and nonempty agent_message
+// events in turn order. Align their ordinals without comparing message text.
+type legacyMessageOrders struct {
+	nextOffset int64
+	turnID     string
+	byTurn     map[string]map[string][]itemOrder
+}
+
+func (l *legacyMessageOrders) observe(item journalItem) {
+	if item.Offset < l.nextOffset {
+		return
+	}
+	l.nextOffset = item.Offset + 1
+	if item.Type == "legacy_turn" {
+		l.turnID = item.TurnID
+		return
+	}
+	if l.turnID == "" {
+		return
+	}
+	if l.byTurn == nil {
+		l.byTurn = make(map[string]map[string][]itemOrder)
+	}
+	roles := l.byTurn[l.turnID]
+	if roles == nil {
+		roles = make(map[string][]itemOrder)
+		l.byTurn[l.turnID] = roles
+	}
+	kind := "userMessage"
+	if item.Type == "agent_message" {
+		kind = "agentMessage"
+	}
+	roles[kind] = append(roles[kind], itemOrder{item.StartedAtMS, item.Offset})
+}
+
+func (l *legacyMessageOrders) apply(turn NativeTurn, orders map[string]itemOrder) {
+	roles := l.byTurn[turn.ID]
+	if len(roles) == 0 || !slices.ContainsFunc(turn.Items, func(item NativeItem) bool { return item.Type == "compaction" }) {
+		return
+	}
+	seen := map[string]int{}
+	for _, item := range turn.Items {
+		sequence := roles[item.Type]
+		if len(sequence) == 0 || !strings.HasPrefix(item.ID, "item-") {
+			continue
+		}
+		i := seen[item.Type]
+		if i < len(sequence) {
+			if _, native := orders[item.ID]; !native {
+				orders[item.ID] = sequence[i]
+			}
+			seen[item.Type] = i + 1
+		}
+	}
+}
+
 func rpcCompactionSlot(item NativeItem) bool { return item.Type == "contextCompaction" }
 
 // A Legacy thread/read supplies compaction slots between compatibility

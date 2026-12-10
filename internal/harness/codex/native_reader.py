@@ -271,6 +271,23 @@ def project(item):
     return out
 
 
+def legacy_order(record, offset):
+    """Legacy thread/read builds synthetic messages from compatibility events."""
+    if record.get("type") != "event_msg":
+        return None
+    payload = record["payload"]
+    kind = payload.get("type")
+    if kind == "task_started":
+        return {"type": "legacy_turn", "turn_id": payload["turn_id"], "offset": offset}
+    if kind == "user_message" or (kind == "agent_message" and payload.get("message")):
+        return {
+            "type": kind,
+            "offset": offset,
+            "started_at_ms": item_time(record, 0),
+        }
+    return None
+
+
 def compaction(record, offset, turn):
     # The committed replacement is common to both Codex history formats.
     # An RPC item ID can change when a Legacy thread is read again.
@@ -298,6 +315,8 @@ def journal():
                 exhausted = True
                 break
             record = json.loads(line)
+            if order := legacy_order(record, offset):
+                items.append(order)
             p = record.get("payload", {})
             if record.get("type") == "event_msg" and p.get("type") == "task_started":
                 current = p["turn_id"]
@@ -367,9 +386,11 @@ def index():
     """Read committed identity/order/argv once, without replaying tool results."""
     path, stop = sys.argv[1], int(sys.argv[2])
     orders, commands, completed = {}, {}, []
-    compactions = []
+    compactions, legacy = [], []
     current = None
     for offset, record in records_before(path, stop):
+        if order := legacy_order(record, offset):
+            legacy.append(order)
         if (
             record["type"] == "event_msg"
             and record["payload"].get("type") == "task_started"
@@ -401,6 +422,7 @@ def index():
                 "commands": commands,
                 "completed": completed,
                 "compactions": compactions,
+                "legacy": legacy,
             }
         )
     )

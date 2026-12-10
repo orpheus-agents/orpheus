@@ -17,6 +17,9 @@ Read [README.md](README.md).
 * API-first workflow: spec, `make generate`, implementation, tests.
 * Run `make fix gofix check` after completing the implementation.
 
+# Harness history
+* Live snapshots, reconnects and journal replay must converge on the same item identities and native positions. Read durable records through the terminal observation before releasing the sandbox. Test records committed between an RPC response and a journal scan.
+
 # Database and migrations
 * Use sqlc for database queries and Goose for migrations.
 * Edit SQL in `internal/store/queries/`, then run `make generate`; do not edit `internal/store/db/` by hand.
