@@ -360,6 +360,8 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			if err := readNative(ctx, d.rpc.sandbox, "index", *path, offset, d.limit, &index); err != nil {
 				return harness.Snapshot{}, err
 			}
+			// A native rollout rewrite can move the byte boundary saved on the previous attach.
+			offset = index.Offset
 			maps.Copy(d.orders, index.Orders)
 			maps.Copy(d.commands, index.Commands)
 			for _, marker := range index.Compactions {

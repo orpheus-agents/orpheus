@@ -34,6 +34,7 @@ type journalBatch struct {
 	Exhausted bool          `json:"exhausted"`
 }
 type journalIndex struct {
+	Offset      int64                      `json:"offset"`
 	Compactions []journalItem              `json:"compactions"`
 	Orders      map[string]itemOrder       `json:"orders"`
 	Commands    map[string]json.RawMessage `json:"commands"`

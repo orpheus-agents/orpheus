@@ -123,3 +123,48 @@ func TestCompactionAndMessagesAtSameMillisecond(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexRewritePreservesCompactionsAcrossRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	journal := `{"type":"session_meta","payload":{"history_mode":"legacy"}}
+{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}
+{"type":"compacted","timestamp":"2026-12-10T12:00:00Z","payload":{}}
+{"type":"compacted","timestamp":"2026-12-10T12:00:00Z","payload":{}}
+`
+	if err := os.WriteFile(path, []byte(journal), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := recoverHistory(t.Context(), &testBox{}, nil, &path, nil, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := legacy.Turns[0].Items
+	if len(before) != 2 || before[0].NativeID == before[1].NativeID || !before[0].PositionUnknown || !before[1].PositionUnknown {
+		t.Fatal(before)
+	}
+	rewritten := strings.Replace(journal, "legacy", "paginated", 1)
+	if err := os.WriteFile(path, []byte(rewritten), 0600); err != nil {
+		t.Fatal(err)
+	}
+	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "completed"}}}
+	driver, _, _ := fixtureDriver(t, &thread)
+	live, err := driver.Snapshot(t.Context(), "thread", &path, legacy.Offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := recoverHistory(t.Context(), &testBox{}, nil, &path, nil, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snap := range []harness.Snapshot{live, replay} {
+		items := snap.Turns[0].Items
+		if snap.Offset != int64(len(rewritten)) || len(items) != 2 {
+			t.Fatal(snap.Offset, items)
+		}
+		for i, item := range items {
+			if item.NativeID != before[i].NativeID || item.PositionUnknown || item.Index != i {
+				t.Fatalf("rewritten marker %d: %+v", i, item)
+			}
+		}
+	}
+}
