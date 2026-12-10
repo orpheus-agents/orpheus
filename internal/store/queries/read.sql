@@ -95,59 +95,45 @@ ORDER BY r.created_at DESC, r.id DESC
 LIMIT sqlc.arg(page_limit)::int;
 
 -- name: ListEvents :many
-SELECT sequence::text, session_id, type, created_at, data FROM session_events WHERE session_id = $1 AND sequence>$2 ORDER BY session_events.sequence LIMIT sqlc.arg(page_limit)::int;
+WITH page AS (
+    SELECT e.sequence, e.session_id, e.type, e.created_at, e.data FROM session_events e
+    WHERE e.session_id = sqlc.arg(session_id) AND e.sequence > sqlc.arg(sequence) ORDER BY e.sequence LIMIT sqlc.arg(page_limit)::int
+)
+SELECT p.sequence::text AS sequence, p.session_id, p.type, p.created_at, p.data, k.sort_position::bigint[] AS sort_position
+FROM page p
+LEFT JOIN LATERAL history_event_order(p.type, p.data) k ON true
+ORDER BY p.sequence;
 
 -- name: History :many
 WITH objects AS (
-   SELECT DISTINCT ON(type, data->>'id') type, data FROM session_events
-   WHERE session_events.session_id = sqlc.arg(session_id) AND sequence<=sqlc.arg(watermark)::bigint AND type IN ('message.updated', 'tool_call.updated', 'compaction.updated')
-   ORDER BY type, data->>'id', sequence DESC
-  ), positioned AS (
-   SELECT objects.type, objects.data, runs.number AS rn,
-    CASE WHEN objects.type = 'message.updated' AND objects.data->'position' = 'null'::jsonb
-       AND input_message.role = 'user' AND input_message.delivery_number <= start_message.delivery_number
-      THEN 0 WHEN objects.data->'position' = 'null'::jsonb THEN 1 ELSE 0 END AS unknown,
-    COALESCE((objects.data->'position'->>'item_index')::bigint,0)::bigint AS idx,
-    (objects.data->>'registered_sequence')::bigint AS seq
-   FROM objects JOIN runs ON runs.id = (objects.data->>'run_id')::uuid
-   LEFT JOIN messages input_message ON objects.type = 'message.updated' AND input_message.id = (objects.data->>'id')::uuid
-   LEFT JOIN LATERAL (
-     SELECT m.delivery_number FROM operations o JOIN messages m ON m.id = o.message_id
-     WHERE o.session_id = sqlc.arg(session_id) AND o.run_id = runs.id AND o.kind = 'start'
-     ORDER BY o.created_at LIMIT 1
-   ) start_message ON true
-   WHERE (sqlc.narg(run_id)::uuid IS NULL OR runs.id = sqlc.narg(run_id)::uuid)
-  ) SELECT type, data, rn, unknown, idx, seq FROM positioned
-  WHERE (sqlc.arg(first_page)::boolean OR (rn, unknown, idx, seq)>(sqlc.arg(after_run)::bigint, sqlc.arg(after_unknown)::bigint, sqlc.arg(after_index)::bigint, sqlc.arg(after_sequence)::bigint)) ORDER BY rn, unknown, idx, seq LIMIT sqlc.arg(page_limit)::int;
+    SELECT DISTINCT ON (type, data->>'id') type, data FROM session_events
+    WHERE session_id = sqlc.arg(session_id) AND sequence <= sqlc.arg(watermark)::bigint
+      AND type IN ('message.updated','tool_call.updated','compaction.updated')
+      AND (sqlc.narg(run_id)::uuid IS NULL OR (data->>'run_id')::uuid = sqlc.narg(run_id)::uuid)
+    ORDER BY type, data->>'id', sequence DESC
+)
+SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
+FROM objects o CROSS JOIN LATERAL history_event_order(o.type, o.data) k
+WHERE sqlc.arg(first_page)::boolean OR k.sort_position > sqlc.arg(after_position)::bigint[]
+ORDER BY k.sort_position LIMIT sqlc.arg(page_limit)::int;
 
 -- name: HistoryByExternalKey :many
 WITH objects AS (
-   SELECT e.type, e.data FROM messages m
-   CROSS JOIN LATERAL (
-     SELECT type, data FROM session_events
-     WHERE session_events.session_id = sqlc.arg(session_id) AND type = 'message.updated'
-       AND data->>'id' = m.id::text AND sequence <= sqlc.arg(watermark)::bigint
-     ORDER BY sequence DESC LIMIT 1
-   ) e
-   WHERE m.session_id = sqlc.arg(session_id) AND m.role = 'user'
-     AND m.external_key = sqlc.arg(message_external_key)::text
-  ), positioned AS (
-   SELECT objects.type, objects.data, runs.number AS rn,
-    CASE WHEN objects.type = 'message.updated' AND objects.data->'position' = 'null'::jsonb
-       AND input_message.role = 'user' AND input_message.delivery_number <= start_message.delivery_number
-      THEN 0 WHEN objects.data->'position' = 'null'::jsonb THEN 1 ELSE 0 END AS unknown,
-    COALESCE((objects.data->'position'->>'item_index')::bigint,0)::bigint AS idx,
-    (objects.data->>'registered_sequence')::bigint AS seq
-   FROM objects JOIN runs ON runs.id = (objects.data->>'run_id')::uuid
-   LEFT JOIN messages input_message ON objects.type = 'message.updated' AND input_message.id = (objects.data->>'id')::uuid
-   LEFT JOIN LATERAL (
-     SELECT m.delivery_number FROM operations o JOIN messages m ON m.id = o.message_id
-     WHERE o.session_id = sqlc.arg(session_id) AND o.run_id = runs.id AND o.kind = 'start'
-     ORDER BY o.created_at LIMIT 1
-   ) start_message ON true
-   WHERE (sqlc.narg(run_id)::uuid IS NULL OR runs.id = sqlc.narg(run_id)::uuid)
-  ) SELECT type, data, rn, unknown, idx, seq FROM positioned
-  WHERE (sqlc.arg(first_page)::boolean OR (rn, unknown, idx, seq)>(sqlc.arg(after_run)::bigint, sqlc.arg(after_unknown)::bigint, sqlc.arg(after_index)::bigint, sqlc.arg(after_sequence)::bigint)) ORDER BY rn, unknown, idx, seq LIMIT sqlc.arg(page_limit)::int;
+    SELECT e.type, e.data FROM messages m
+    CROSS JOIN LATERAL (
+        SELECT v.type, v.data FROM session_events v
+        WHERE v.session_id = sqlc.arg(session_id) AND v.type = 'message.updated'
+          AND v.data->>'id' = m.id::text AND v.sequence <= sqlc.arg(watermark)::bigint
+        ORDER BY v.sequence DESC LIMIT 1
+    ) e
+    WHERE m.session_id = sqlc.arg(session_id) AND m.role = 'user'
+      AND m.external_key = sqlc.arg(message_external_key)::text
+      AND (sqlc.narg(run_id)::uuid IS NULL OR m.run_id = sqlc.narg(run_id)::uuid)
+)
+SELECT o.type, o.data, k.sort_position::bigint[] AS sort_position
+FROM objects o CROSS JOIN LATERAL history_event_order(o.type, o.data) k
+WHERE sqlc.arg(first_page)::boolean OR k.sort_position > sqlc.arg(after_position)::bigint[]
+ORDER BY k.sort_position LIMIT sqlc.arg(page_limit)::int;
 
 -- name: HarnessEnvironmentForRuns :many
 SELECT r.id, (o.parameters->'env_names')::jsonb AS harness_env_names

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"time"
@@ -240,6 +241,13 @@ func (s *Store) ListRuns(ctx context.Context, sid uuid.UUID, limit int, cursor s
 	})
 	return out, err
 }
+
+// The database and existing page cursors compare four nonnegative integers.
+// Fixed-width ASCII preserves that ordering in clients without numeric coercion.
+func historySortKey(position []int64) string {
+	return fmt.Sprintf("%019d.%d.%019d.%019d", position[0], position[1], position[2], position[3])
+}
+
 func (s *Store) Events(ctx context.Context, sid uuid.UUID, after string, limit int) (session.EventPage, error) {
 	out := session.EventPage{Items: []session.Event{}, NextCursor: after}
 	if err := validLimit(limit); err != nil {
@@ -268,6 +276,9 @@ func (s *Store) Events(ctx context.Context, sid uuid.UUID, after string, limit i
 		}
 		for _, row := range rows {
 			e := session.Event{ID: row.Sequence, SessionID: row.SessionID, Type: row.Type, CreatedAt: row.CreatedAt, Data: row.Data}
+			if row.SortPosition != nil {
+				e.SortKey = historySortKey(row.SortPosition)
+			}
 			if len(out.Items) == limit {
 				out.HasMore = true
 				break
@@ -329,10 +340,7 @@ func (s *Store) History(ctx context.Context, sid uuid.UUID, rid *uuid.UUID, limi
 			Watermark:     *pos.Watermark,
 			RunID:         rid,
 			FirstPage:     cursor == "",
-			AfterRun:      pos.Last[0],
-			AfterUnknown:  pos.Last[1],
-			AfterIndex:    pos.Last[2],
-			AfterSequence: pos.Last[3],
+			AfterPosition: pos.Last,
 			PageLimit:     limit + 1,
 		}
 		var rows []db.HistoryRow
@@ -342,8 +350,8 @@ func (s *Store) History(ctx context.Context, sid uuid.UUID, rid *uuid.UUID, limi
 			var filtered []db.HistoryByExternalKeyRow
 			filtered, err = db.New(tx).HistoryByExternalKey(ctx, db.HistoryByExternalKeyParams{
 				SessionID: sid, RunID: rid, MessageExternalKey: *messageExternalKey,
-				Watermark: params.Watermark, FirstPage: params.FirstPage, AfterRun: params.AfterRun,
-				AfterUnknown: params.AfterUnknown, AfterIndex: params.AfterIndex, AfterSequence: params.AfterSequence, PageLimit: params.PageLimit,
+				Watermark: params.Watermark, FirstPage: params.FirstPage, AfterPosition: params.AfterPosition,
+				PageLimit: params.PageLimit,
 			})
 			rows = make([]db.HistoryRow, len(filtered))
 			for i, row := range filtered {
@@ -356,12 +364,12 @@ func (s *Store) History(ctx context.Context, sid uuid.UUID, rid *uuid.UUID, limi
 		var last []int64
 		for _, row := range rows {
 			kind, raw := row.Type, row.Data
-			next := []int64{int64(row.Rn), int64(row.Unknown), row.Idx, row.Seq}
+			next := row.SortPosition
 			if len(out.Items) == limit {
 				out.NextCursor = new(encodeCursor(scope, position{pos.Watermark, last}))
 				break
 			}
-			item := session.HistoryItem{}
+			item := session.HistoryItem{SortKey: historySortKey(next)}
 			switch kind {
 			case "message.updated":
 				item.Type = "message"

@@ -112,3 +112,9 @@ only `make build-client` before image publication; generation checks and tests
 remain in branch/PR CI. External consumers
 of the generated API are not visible to the server's dead-code analysis; that
 check remains restricted to the server and its internal tooling.
+
+Each history item and its corresponding update event carry an opaque `sort_key`
+on the envelope. Upsert the latest version by object ID and order rows by this
+key in ascending bytewise order. This also orders tools such as Codex web search
+and compactions. A later update can change the key when the harness supplies a
+position. Use the event cursor for replay and the page cursor for pagination.

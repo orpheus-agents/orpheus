@@ -888,6 +888,9 @@ components:
                 - error
             title: ErrorResponse
             type: object
+        HistorySortKey:
+            type: string
+            description: Ascending bytewise sort key within a session. Compare keys as opaque ASCII strings. History pages and history update events expose the key for the same object version. A position correction can change its key.
         Compaction:
             description: Completed context compaction observed by the harness. The timestamp is the first registration in Orpheus.
             type: object
@@ -914,6 +917,8 @@ components:
                     format: date-time
         CompactionEvent:
             properties:
+                sort_key:
+                    $ref: '#/components/schemas/HistorySortKey'
                 created_at:
                     format: date-time
                     title: Created At
@@ -932,6 +937,7 @@ components:
                         - compaction.updated
                     type: string
             required:
+                - sort_key
                 - id
                 - session_id
                 - type
@@ -940,6 +946,8 @@ components:
             type: object
         CompactionItem:
             properties:
+                sort_key:
+                    $ref: '#/components/schemas/HistorySortKey'
                 compaction:
                     $ref: '#/components/schemas/Compaction'
                 type:
@@ -948,6 +956,7 @@ components:
                     title: Type
                     type: string
             required:
+                - sort_key
                 - compaction
                 - type
             title: CompactionItem
@@ -1286,6 +1295,8 @@ components:
             type: object
         MessageEvent:
             properties:
+                sort_key:
+                    $ref: '#/components/schemas/HistorySortKey'
                 created_at:
                     format: date-time
                     title: Created At
@@ -1304,6 +1315,7 @@ components:
                         - message.updated
                     type: string
             required:
+                - sort_key
                 - id
                 - session_id
                 - type
@@ -1312,6 +1324,8 @@ components:
             type: object
         MessageItem:
             properties:
+                sort_key:
+                    $ref: '#/components/schemas/HistorySortKey'
                 message:
                     $ref: '#/components/schemas/Message'
                 type:
@@ -1320,6 +1334,7 @@ components:
                     title: Type
                     type: string
             required:
+                - sort_key
                 - message
                 - type
             title: MessageItem
@@ -1924,6 +1939,8 @@ components:
                 - $ref: '#/components/schemas/TruncatedResult'
         ToolCallEvent:
             properties:
+                sort_key:
+                    $ref: '#/components/schemas/HistorySortKey'
                 created_at:
                     format: date-time
                     title: Created At
@@ -1942,6 +1959,7 @@ components:
                         - tool_call.updated
                     type: string
             required:
+                - sort_key
                 - id
                 - session_id
                 - type
@@ -1950,6 +1968,8 @@ components:
             type: object
         ToolItem:
             properties:
+                sort_key:
+                    $ref: '#/components/schemas/HistorySortKey'
                 tool_call:
                     $ref: '#/components/schemas/ToolCall'
                 type:
@@ -1958,6 +1978,7 @@ components:
                     title: Type
                     type: string
             required:
+                - sort_key
                 - tool_call
                 - type
             title: ToolItem
