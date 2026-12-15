@@ -427,6 +427,11 @@ func TestEarlyHintsUseForwardingDeadline(t *testing.T) {
 }
 
 func TestResponseBeforeUploadCompletes(t *testing.T) {
+	t.Run("fixed", func(t *testing.T) { earlyResponse(t, false) })
+	t.Run("chunked", func(t *testing.T) { earlyResponse(t, true) })
+}
+
+func earlyResponse(t *testing.T, chunked bool) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		control := http.NewResponseController(w)
 		if err := control.EnableFullDuplex(); err != nil {
@@ -435,6 +440,13 @@ func TestResponseBeforeUploadCompletes(t *testing.T) {
 		}
 		if _, err := io.ReadFull(r.Body, make([]byte, 1)); err != nil {
 			t.Error(err)
+			return
+		}
+		if chunked {
+			w.Header().Set("Trailer", "X-Complete")
+			_ = control.Flush()
+			_, _ = io.WriteString(w, "ok")
+			w.Header().Set("X-Complete", "yes")
 			return
 		}
 		w.Header().Set("Content-Length", "2")
@@ -467,7 +479,11 @@ func TestResponseBeforeUploadCompletes(t *testing.T) {
 	if err != nil || string(data) != "ok" {
 		t.Fatal(string(data), err)
 	}
-	if _, err := io.WriteString(conn, "y"); err != nil {
+	if chunked {
+		if res.Trailer.Get("X-Complete") != "yes" {
+			t.Fatal("missing response trailer")
+		}
+	} else if _, err := io.WriteString(conn, "y"); err != nil {
 		t.Fatal(err)
 	}
 	select {

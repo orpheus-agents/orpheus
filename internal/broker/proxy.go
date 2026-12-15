@@ -10,6 +10,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/orpheus-agents/orpheus/internal/config"
@@ -75,6 +77,37 @@ func (w responseWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// ReverseProxy closes the request body before net/http writes the last
+// response chunk and trailers. Interrupt a pending HTTP/1 read instead of
+// waiting for the client to finish an upload after an early reply.
+type upload struct {
+	io.ReadCloser
+	done      atomic.Bool
+	closeBody func() error
+}
+
+func newUpload(body io.ReadCloser, control *http.ResponseController) *upload {
+	u := &upload{ReadCloser: body}
+	// Transport and ReverseProxy can both close the body.
+	u.closeBody = sync.OnceValue(func() error {
+		if !u.done.Load() {
+			_ = control.SetReadDeadline(time.Now())
+		}
+		return body.Close()
+	})
+	return u
+}
+
+func (u *upload) Read(p []byte) (int, error) {
+	n, err := u.ReadCloser.Read(p)
+	if err != nil {
+		u.done.Store(true)
+	}
+	return n, err
+}
+
+func (u *upload) Close() error { return u.closeBody() }
+
 func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s config.Service, values map[string]string, until time.Time) {
 	ctx, cancel := context.WithDeadline(r.Context(), until)
 	defer cancel()
@@ -85,6 +118,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 		// HTTP/1 otherwise drains the upload before relaying an early reply.
 		_ = control.EnableFullDuplex()
 		_ = control.SetReadDeadline(until)
+		if r.ProtoMajor == 1 {
+			r.Body = newUpload(r.Body, control)
+		}
 	}
 	proxy := httputil.ReverseProxy{
 		Transport: h.transport,

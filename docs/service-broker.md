@@ -23,6 +23,9 @@ one service. The broker supplies the upstream credential when forwarding.
    paths and queries. Disable raw request logging and bypass all caches
    on this origin. The same URL can route to different services or sessions.
    The broker returns `Cache-Control: no-store` even for cacheable replies.
+   Forward uploads as bytes arrive, flush streaming responses promptly and
+   preserve response trailers. Test early replies during an unfinished upload
+   both directly and through the HTTPS ingress.
    Keep port 9100 private for `/ready`, `/health` and Prometheus `/metrics`.
    Both listeners accept the same host and port settings as `serve`.
 5. Provide upstream credentials to the broker. Keep their source names out
