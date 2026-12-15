@@ -514,3 +514,36 @@ func TestHeaderScope(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceIdentityChangeRevokesOldToken(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	service := h.deployment.Services["header"]
+	sid, oldID, ok := h.key.Verify(tokens["header"])
+	if !ok || oldID != service.ID {
+		t.Fatal("bad fixture")
+	}
+	check := func(value string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/items", nil)
+		req.Header.Set("X-Test-Key", value)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		h.Wait()
+		if w.Code != want {
+			t.Fatalf("status %d, want %d", w.Code, want)
+		}
+	}
+	check(tokens["header"], 204)
+	delete(h.deployment.ServiceCodeByID, oldID)
+	service.ID = uuid.New()
+	h.deployment.Services["header"] = service
+	h.deployment.ServiceCodeByID[service.ID] = "header"
+	check(tokens["header"], 403)
+	current := h.key.Sign(sid, service.ID)
+	check(current, 204)
+	if first, second := <-q.history, <-q.history; first.ServiceID != oldID || second.ServiceID != service.ID {
+		t.Fatal("history attributed to the wrong service")
+	}
+}
