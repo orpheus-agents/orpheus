@@ -23,6 +23,9 @@ func rewrite(pr *httputil.ProxyRequest, s config.Service, values map[string]stri
 	out.URL.Scheme, out.URL.Host, out.Host = origin.Scheme, origin.Host, origin.Host
 	out.URL.RawQuery = pr.In.URL.RawQuery
 	out.Trailer = nil
+	// All services share the same origin. A client's cookie jar cannot
+	// distinguish them by their session/service tokens.
+	out.Header.Del("Cookie")
 	for k := range out.Header {
 		if strings.HasPrefix(k, "X-Forwarded-") || k == "X-Real-Ip" || k == "Via" || k == "Forwarded" || k == "Authorization" {
 			out.Header.Del(k)
@@ -44,6 +47,9 @@ func rewrite(pr *httputil.ProxyRequest, s config.Service, values map[string]stri
 func failure(ctx context.Context, err error, deadline time.Time) (string, int) {
 	if !time.Now().Before(deadline) {
 		return "timeout", 504
+	}
+	if errors.Is(context.Cause(ctx), http.ErrServerClosed) {
+		return "transport_error", 502
 	}
 	if ctx.Err() != nil {
 		return "client_disconnected", 0
@@ -70,6 +76,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 			if resp.StatusCode == http.StatusSwitchingProtocols {
 				return errors.New("protocol switch not supported")
 			}
+			resp.Header.Del("Set-Cookie")
 			_ = control.SetWriteDeadline(until)
 			e.HttpStatus = new(int16(resp.StatusCode))
 			e.Outcome = "upstream"
@@ -92,4 +99,12 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 		}
 	}()
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+	// Deliver small buffered responses within the access window, before the
+	// history insert. ReverseProxy already flushes streaming responses.
+	if e.Outcome == "upstream" {
+		if err := control.Flush(); err != nil {
+			e.Outcome, _ = failure(r.Context(), err, until)
+			panic(http.ErrAbortHandler)
+		}
+	}
 }

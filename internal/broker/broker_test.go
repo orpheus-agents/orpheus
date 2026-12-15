@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -23,12 +24,16 @@ type accessStore struct {
 	row     db.BrokerAccessRow
 	err     error
 	history chan db.RecordBrokerRequestParams
+	hold    <-chan struct{}
 }
 
 func (s *accessStore) BrokerAccess(context.Context, db.BrokerAccessParams) (db.BrokerAccessRow, error) {
 	return s.row, s.err
 }
 func (s *accessStore) RecordBrokerRequest(_ context.Context, v db.RecordBrokerRequestParams) (int64, error) {
+	if s.hold != nil {
+		<-s.hold
+	}
 	s.history <- v
 	return 12, nil
 }
@@ -265,4 +270,73 @@ func TestIndependentServicesAndKeyRotation(t *testing.T) {
 	call("header", 503, "upstream")
 	upstream.Close()
 	call("header", 502, "transport_error")
+}
+
+func TestSharedOriginDoesNotForwardCookies(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != "" {
+			t.Error("cookie reached upstream")
+		}
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "private", Path: "/"})
+	}))
+	defer upstream.Close()
+	h, _, tokens := fixture(t, upstream.URL)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := server.Client()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Jar = jar
+	for _, auth := range []string{"header", "bearer"} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth == "header" {
+			req.Header.Set("X-Test-Key", tokens[auth])
+			req.AddCookie(&http.Cookie{Name: "manual", Value: "private"})
+		} else {
+			req.Header.Set("Authorization", "Bearer "+tokens[auth])
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != 200 || len(res.Cookies()) != 0 || len(jar.Cookies(req.URL)) != 0 {
+			t.Fatal("unexpected response or cookie")
+		}
+	}
+}
+
+func TestFlushBeforeHistory(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "2")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	hold := make(chan struct{})
+	q.hold = hold
+	server := httptest.NewServer(h)
+	defer server.Close()
+	defer close(hold)
+	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Test-Key", tokens["header"])
+	client := server.Client()
+	client.Timeout = 2 * time.Second
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || string(data) != "ok" {
+		t.Fatal(string(data), err)
+	}
 }

@@ -127,6 +127,7 @@ PY
 docker stop -t 15 "$api_name" "$worker_name" "$broker_name" >/dev/null
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$api_name")" = 0 ]
 [ "$(docker inspect -f '{{.State.ExitCode}}' "$worker_name")" = 0 ]
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$broker_name")" = 0 ]
 docker logs "$api_name" >"$logs/api.stdout" 2>"$logs/api.stderr"
 docker logs "$broker_name" >"$logs/broker.stdout" 2>"$logs/broker.stderr"
 docker logs "$worker_name" >"$logs/worker.stdout" 2>"$logs/worker.stderr"

@@ -63,3 +63,19 @@ first. Page size defaults to 50 and accepts 1–100. A missing service code
 means its UUID is no longer configured. The history includes query values
 with recognized credentials masked. Treat search terms and other parameters
 as potentially sensitive. Logs omit the query and include the record ID.
+
+## HTTP boundary
+
+All services share the broker origin. The broker drops request `Cookie` and
+response `Set-Cookie` headers to prevent a shared cookie jar from passing a
+session between services. Use direct delivery for cookie-based clients.
+
+The current access deadline covers uploads and responses, including the final
+flush of a buffered reply. The broker writes history after flushing. A timeout
+before headers returns 504. After headers the broker interrupts the stream
+and records the status already sent along with the transfer error.
+
+On shutdown the readiness probe fails immediately. After seven seconds the
+broker cancels remaining streams so their history writes can finish within
+the ten-second shutdown window. An interrupted transfer is recorded as a
+transport error.
