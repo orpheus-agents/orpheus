@@ -39,7 +39,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|worker|migrate|healthcheck>\nAll application configuration is supplied through environment variables.")
+		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|worker|broker|migrate|healthcheck>\nAll application configuration is supplied through environment variables.")
 		return err
 	}
 	if args[0] == "healthcheck" {
@@ -81,14 +81,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return nil
 	}
-	if args[0] != "serve" && args[0] != "worker" && args[0] != "migrate" {
+	if args[0] != "serve" && args[0] != "worker" && args[0] != "broker" && args[0] != "migrate" {
 		return errors.New("unknown command")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	host := flags.String("host", envDefault("ORPHEUS_HOST", "0.0.0.0"), "HTTP bind host")
 	port := flags.String("port", envDefault("ORPHEUS_PORT", "8000"), "HTTP port")
 	var systemHost, systemPort string
-	if args[0] == "serve" {
+	if args[0] == "serve" || args[0] == "broker" {
 		flags.StringVar(&systemHost, "system-host", envDefault("ORPHEUS_SYSTEM_HOST", "0.0.0.0"), "System HTTP bind host")
 		flags.StringVar(&systemPort, "system-port", envDefault("ORPHEUS_SYSTEM_PORT", "9100"), "System HTTP port")
 	}
@@ -102,7 +102,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return err
 	}
-	if args[0] == "serve" {
+	if args[0] == "serve" || args[0] == "broker" {
 		if err := validatePort(*port); err != nil {
 			return err
 		}
@@ -133,10 +133,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected arguments")
 	}
-	profiles, cipher, err := settings.Runtime(args[0] == "serve")
-	if err != nil {
-		return fmt.Errorf("invalid runtime configuration (%s)", diagnostic.Describe(err))
-	}
 	poolConfig, err := config.DatabasePoolConfig(settings.DatabaseURL)
 	if err != nil {
 		return errors.New("invalid database configuration")
@@ -146,6 +142,13 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("invalid database configuration")
 	}
 	defer pool.Close()
+	if args[0] == "broker" {
+		return runBroker(ctx, settings, pool, net.JoinHostPort(*host, *port), net.JoinHostPort(systemHost, systemPort))
+	}
+	profiles, cipher, err := settings.Runtime(args[0] == "serve")
+	if err != nil {
+		return fmt.Errorf("invalid runtime configuration (%s)", diagnostic.Describe(err))
+	}
 	storage := &store.Store{Pool: pool, Settings: settings, Deployment: profiles, Cipher: cipher}
 	if err := storage.ValidateCredentialStores(ctx); err != nil {
 		return fmt.Errorf("invalid account configuration (%s)", diagnostic.Describe(err))

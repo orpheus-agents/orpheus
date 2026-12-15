@@ -19,7 +19,7 @@ type browserIdentityKey struct{}
 
 func browserReadable(operation string) bool {
 	switch operation {
-	case "GetLlmAccounts", "GetLlmAccount", "GetAuthFile", "GetCredentialStores", "GetProfile", "GetServices", "GetProfiles", "GetTemplates", "GetTemplate", "GetAccountLimits", "GetAnalyticsOverview", "ListSessions", "GetSession", "ListAllRuns", "ListRuns", "GetRun", "GetHistory", "GetEvents", "StreamEvents":
+	case "GetLlmAccounts", "GetLlmAccount", "GetAuthFile", "GetCredentialStores", "GetProfile", "GetServices", "GetProfiles", "GetTemplates", "GetTemplate", "GetAccountLimits", "GetAnalyticsOverview", "ListSessions", "GetSession", "ListAllRuns", "ListRuns", "ListBrokerRequests", "GetRun", "GetHistory", "GetEvents", "StreamEvents":
 		return true
 	default:
 		return false

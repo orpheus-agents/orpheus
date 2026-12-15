@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -33,6 +35,8 @@ type DirectValue struct {
 
 // TOML environment entries can be either a string or a table with one reference.
 type serviceDefinition[V any] struct {
+	ID          uuid.UUID                   `toml:"id"`
+	Broker      *BrokerConfig               `toml:"broker"`
 	Name        string                      `toml:"name"`
 	Description string                      `toml:"description"`
 	Delivery    string                      `toml:"delivery"`
@@ -64,9 +68,9 @@ func parseServices(raw map[string]serviceDefinition[any]) (map[string]Service, e
 	services := make(map[string]Service, len(raw))
 	for _, code := range slices.Sorted(maps.Keys(raw)) {
 		r := raw[code]
-		s := Service{Name: strings.TrimSpace(r.Name), Description: strings.TrimSpace(r.Description), Delivery: r.Delivery, Endpoint: r.Endpoint, Credentials: r.Credentials, Environment: make(map[string]DirectValue, len(r.Environment))}
-		if !serviceCode.MatchString(code) || s.Name == "" || s.Description == "" || s.Delivery != "direct" || !validEndpoint(s.Endpoint) || len(r.Environment) == 0 {
-			return nil, fmt.Errorf("invalid service %q: code, name, description, direct delivery, HTTP(S) endpoint and environment are required", code)
+		s := Service{ID: r.ID, Broker: r.Broker, Name: strings.TrimSpace(r.Name), Description: strings.TrimSpace(r.Description), Delivery: r.Delivery, Endpoint: r.Endpoint, Credentials: r.Credentials, Environment: make(map[string]DirectValue, len(r.Environment))}
+		if !serviceCode.MatchString(code) || s.Name == "" || s.Description == "" || !validEndpoint(s.Endpoint) || len(r.Environment) == 0 {
+			return nil, fmt.Errorf("invalid service %q: code, name, description, HTTP(S) endpoint and environment are required", code)
 		}
 		for field, c := range s.Credentials {
 			if field == "" || !validEnvName(c.Env) || !validEnvName(c.destination()) {
@@ -92,6 +96,9 @@ func parseServices(raw map[string]serviceDefinition[any]) (map[string]Service, e
 			}
 			return nil, fmt.Errorf("invalid environment assignment %q in service %q", name, code)
 		}
+		if !s.validBroker() {
+			return nil, fmt.Errorf("invalid delivery or broker settings for service %q", code)
+		}
 		services[code] = s
 	}
 	return services, nil
@@ -107,8 +114,11 @@ func (s Service) EnvNames() []string {
 }
 
 func (p Deployment) EnvironmentAllowlist(explicit []string) []string {
-	names := slices.Clone(explicit)
+	names := slices.DeleteFunc(slices.Clone(explicit), func(ref string) bool { return p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" })
 	for _, s := range p.Services {
+		if s.Broker != nil {
+			continue
+		}
 		for _, c := range s.Credentials {
 			names = append(names, c.Env)
 		}
@@ -137,15 +147,17 @@ func (p Deployment) ValidateServiceCodes(codes []string, prefix ...any) ([]strin
 }
 
 type EnvironmentInput struct {
-	Services []string
-	EnvFrom  []string
-	Env      map[string]string
+	SessionID uuid.UUID
+	Services  []string
+	EnvFrom   []string
+	Env       map[string]string
 }
 
 // ResolveEnvironment resolves the run first: a replaced session assignment must
 // not read a worker variable that may no longer exist.
 func (p Deployment) ResolveEnvironment(base, override EnvironmentInput, explicit []string) (map[string]string, error) {
 	allowlist := p.EnvironmentAllowlist(explicit)
+	override.SessionID = base.SessionID
 	overrides, err := p.resolveLevel(override, nil, allowlist)
 	if err != nil {
 		return nil, err
@@ -162,6 +174,9 @@ func (p Deployment) resolveLevel(in EnvironmentInput, shadow map[string]string, 
 	out := make(map[string]string)
 	owners := make(map[string]string)
 	assign := func(name, value, ref, owner string, credential bool) error {
+		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" {
+			return fmt.Errorf("%s: worker ENV %q is reserved for the broker", owner, ref)
+		}
 		if _, ok := shadow[name]; ok {
 			return nil
 		}
@@ -200,6 +215,19 @@ func (p Deployment) resolveLevel(in EnvironmentInput, shadow map[string]string, 
 		if !ok {
 			return nil, fmt.Errorf("selected service %q is unavailable", code)
 		}
+		var signed string
+		if s.Broker != nil {
+			if p.signer == nil || p.origin == nil || in.SessionID == uuid.Nil {
+				return nil, fmt.Errorf("broker not configured for %q", code)
+			}
+			u, err := url.Parse(s.Endpoint)
+			if err != nil {
+				return nil, fmt.Errorf("invalid endpoint for %q", code)
+			}
+			u.Scheme, u.Host = p.origin.Scheme, p.origin.Host
+			s.Endpoint = u.String()
+			signed = p.signer.Sign(in.SessionID, s.ID)
+		}
 		for name, v := range s.Environment {
 			var value string
 			switch {
@@ -214,13 +242,30 @@ func (p Deployment) resolveLevel(in EnvironmentInput, shadow map[string]string, 
 				}
 				value = u.Host
 			}
+			if other, ok := shadow[name]; ok && s.Broker != nil && v.From != "" && other != value {
+				for field, c := range s.Credentials {
+					if s.Broker.Auth == "basic" && field == "username" {
+						continue
+					}
+					if replacement, replaced := shadow[c.destination()]; !replaced || replacement == signed {
+						return nil, fmt.Errorf("cannot override broker endpoint %q for %q", name, code)
+					}
+				}
+			}
 			if err := assign(name, value, "", "service "+code+".environment", false); err != nil {
 				return nil, err
 			}
 		}
 		for _, field := range slices.Sorted(maps.Keys(s.Credentials)) {
 			c := s.Credentials[field]
-			if err := assign(c.destination(), "", c.Env, "service "+code+".credentials."+field, true); err != nil {
+			val, ref := "", c.Env
+			if s.Broker != nil {
+				val, ref = signed, ""
+				if s.Broker.Auth == "basic" && field == "username" {
+					val = "broker"
+				}
+			}
+			if err := assign(c.destination(), val, ref, "service "+code+".credentials."+field, true); err != nil {
 				return nil, err
 			}
 		}

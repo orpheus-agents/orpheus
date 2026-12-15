@@ -94,10 +94,11 @@ stale output instead of silently generating a different release.
 
 ## Service access
 
-Define named groups of worker ENV names in `orpheus.toml`:
+Give each service a unique, permanent UUID in `orpheus.toml`, including direct services.
 
 ```toml
 [services.helpdesk]
+id = "197eeb73-6ceb-42f3-aea9-9b99b0dbbac2"
 name = "Helpdesk"
 description = "Read tickets and publish replies."
 delivery = "direct"
@@ -112,10 +113,12 @@ session hooks. Top-level `services` apply to the run's `before_run` and
 when preparing each process. Set `as` in a credential to rename its client ENV.
 Use `endpoint.host` to pass the host and optional port, or a string for a literal.
 
-`GET /api/v1/services` lists the available client ENV names. Credential source
-names join `HARNESS_ENV_ALLOWLIST` for explicit `env_from` requests. Sessions and
+`GET /api/v1/services` lists the available client ENV names. Direct credential
+sources join `HARNESS_ENV_ALLOWLIST` for explicit `env_from` requests. Sessions and
 runs store selected codes and explicit references separately. Run details record
 the ENV names passed to the harness and each confirmed hook start.
+For HTTP clients that support a custom origin, use the [service broker](docs/service-broker.md)
+to keep permanent credentials out of the sandbox.
 See the [service setup guide](https://orpheus-agents.github.io/en/configuration/secrets.html).
 
 Explicit session and run environment values are encrypted in the database's

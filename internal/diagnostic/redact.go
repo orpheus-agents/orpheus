@@ -22,6 +22,7 @@ var (
 	ansi          = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 	credential    = regexp.MustCompile(`(?i)((?:[a-z_][a-z0-9_.-]*[_.-])?(?:password|passwd|token|secret|api[_-]?key|authorization)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s,;}]+)`)
 	authorization = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+`)
+	brokerToken   = regexp.MustCompile(`orb1\.[a-zA-Z0-9_-]{43}\.[a-zA-Z0-9_-]{43}`)
 	jwt           = regexp.MustCompile(`\beyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]*`)
 	urls          = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s<>"']+`)
 	pem           = regexp.MustCompile(`(?s)-----BEGIN [^-\n]+-----.*?(?:-----END [^-\n]+-----|$)`)
@@ -129,6 +130,7 @@ func (r *Redactor) Clean(value string) (string, bool) {
 		return "", false
 	}
 	value = normalize(value)
+	value = brokerToken.ReplaceAllString(value, redacted)
 	value = pem.ReplaceAllString(value, redacted)
 	value = urls.ReplaceAllString(value, redacted)
 	value = authorization.ReplaceAllString(value, redacted)

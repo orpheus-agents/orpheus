@@ -276,7 +276,7 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 				}
 				return harness.Failure("environment_unavailable", "Harness environment is unavailable.")
 			}
-			env, err = e.Store.Deployment.ResolveEnvironment(config.EnvironmentInput{Services: cfg.Public.Sandbox.Services, EnvFrom: cfg.Public.Sandbox.EnvFrom, Env: env}, config.EnvironmentInput{}, e.Store.Settings.HarnessEnvAllowlist)
+			env, err = e.Store.Deployment.ResolveEnvironment(config.EnvironmentInput{SessionID: e.ID, Services: cfg.Public.Sandbox.Services, EnvFrom: cfg.Public.Sandbox.EnvFrom, Env: env}, config.EnvironmentInput{}, e.Store.Settings.HarnessEnvAllowlist)
 			if err != nil {
 				return harness.Failure("environment_unavailable", err.Error())
 			}

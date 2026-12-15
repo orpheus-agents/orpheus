@@ -1,0 +1,268 @@
+package broker
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/internal/broker/token"
+	"github.com/orpheus-agents/orpheus/internal/config"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
+)
+
+type accessStore struct {
+	row     db.BrokerAccessRow
+	err     error
+	history chan db.RecordBrokerRequestParams
+}
+
+func (s *accessStore) BrokerAccess(context.Context, db.BrokerAccessParams) (db.BrokerAccessRow, error) {
+	return s.row, s.err
+}
+func (s *accessStore) RecordBrokerRequest(_ context.Context, v db.RecordBrokerRequestParams) (int64, error) {
+	s.history <- v
+	return 12, nil
+}
+
+func fixture(t *testing.T, endpoint string) (*Handler, *accessStore, map[string]string) {
+	t.Helper()
+	t.Setenv("FIRST", "first-secret")
+	t.Setenv("SECOND", "second-secret")
+	t.Setenv("USER_NAME", "real-name")
+	t.Setenv("PASSWORD", "real-pass")
+	key, err := token.ParseKey(base64.URLEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := uuid.New()
+	p := config.Deployment{Services: map[string]config.Service{}, ServiceCodeByID: map[uuid.UUID]string{}}
+	tokens := map[string]string{}
+	for _, auth := range []string{"header", "bearer", "basic"} {
+		id := uuid.New()
+		b := &config.BrokerConfig{Auth: auth}
+		creds := map[string]config.DirectCredential{"key": {Env: "FIRST"}}
+		switch auth {
+		case "basic":
+			creds = map[string]config.DirectCredential{"username": {Env: "USER_NAME"}, "password": {Env: "PASSWORD"}}
+		case "header":
+			b.Header = new("X-Test-Key")
+		case "bearer":
+			creds["key"] = config.DirectCredential{Env: "SECOND"}
+		}
+		p.Services[auth] = config.Service{ID: id, Endpoint: endpoint + "/v1", Delivery: "broker", Broker: b, Credentials: creds}
+		p.ServiceCodeByID[id] = auth
+		tokens[auth] = key.Sign(sid, id)
+	}
+	q := &accessStore{row: db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute)}, history: make(chan db.RecordBrokerRequestParams, 10)}
+	h := New(p, key, q)
+	t.Cleanup(h.transport.CloseIdleConnections)
+	return h, q, tokens
+}
+
+func TestProxy(t *testing.T) {
+	body := strings.Repeat("data", 1<<16)
+	const path = "/v1/items%2F123?limit=1&api_key=hide+all&limit=2&flag&empty="
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != body || r.Method != "POST" || r.RequestURI != path || r.Host == "client.invalid" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-Port") != "" || r.Header.Get("X-Private") != "" {
+			t.Error("wrong request")
+		}
+		switch r.Header.Get("X-Service") {
+		case "header":
+			if r.Header.Get("X-Test-Key") != "first-secret" {
+				t.Error("header")
+			}
+		case "bearer":
+			if r.Header.Get("Authorization") != "Bearer second-secret" {
+				t.Error("bearer")
+			}
+		case "basic":
+			u, p, ok := r.BasicAuth()
+			if !ok || u != "real-name" || p != "real-pass" {
+				t.Error("basic")
+			}
+		default:
+			t.Error("missing application header")
+		}
+		w.Header().Set("Location", "/other")
+		w.WriteHeader(307)
+		_, _ = io.WriteString(w, "redirect")
+	}))
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	for auth, v := range tokens {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Host = "client.invalid"
+		r.Header.Set("X-Service", auth)
+		r.Header.Set("X-Forwarded-Host", "untrusted")
+		r.Header.Set("X-Forwarded-Port", "wrong")
+		r.Header.Set("Forwarded", "untrusted")
+		r.Header.Set("Connection", "X-Private")
+		r.Header.Set("X-Private", "hide")
+		switch auth {
+		case "header":
+			r.Header.Set("x-test-key", v)
+		case "basic":
+			r.SetBasicAuth("broker", v)
+		case "bearer":
+			r.Header.Set("Authorization", "Bearer "+v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 307 || w.Body.String() != "redirect" || w.Header().Get("Location") != "/other" {
+			t.Fatal(w.Code)
+		}
+		item := <-q.history
+		if item.Outcome != "upstream" || *item.HttpStatus != 307 || item.RunID != q.row.RunID || item.ServiceID != h.deployment.Services[auth].ID || item.RequestTarget == nil || *item.RequestTarget != "/v1/items%2F123?limit=1&api_key=[REDACTED]&limit=2&flag&empty=" {
+			t.Fatalf("bad history: %+v", item)
+		}
+	}
+	metrics := httptest.NewRecorder()
+	h.Metrics().ServeHTTP(metrics, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(metrics.Body.String(), "orpheus_broker_request_duration_seconds_count") || strings.Contains(metrics.Body.String(), "/v1") {
+		t.Fatal("metrics")
+	}
+}
+
+func TestDenied(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected upstream call") }))
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	valid := tokens["header"]
+	check := func(expected int, v string, modify func(*http.Request)) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/metrics", nil)
+		r.Header.Set("X-Test-Key", v)
+		if modify != nil {
+			modify(r)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != expected {
+			t.Fatalf("want %d got %d", expected, w.Code)
+		}
+	}
+	check(401, "", nil)
+	check(401, valid+"x", nil)
+	check(401, tokens["bearer"], nil)
+	check(401, valid, func(r *http.Request) { r.Header.Add("X-Test-Key", valid) })
+	check(401, valid, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tokens["bearer"]) })
+	check(403, h.key.Sign(uuid.New(), uuid.New()), nil)
+	q.err = pgx.ErrNoRows
+	check(403, valid, nil)
+	q.err = errors.New("database")
+	check(503, valid, nil)
+	if len(q.history) != 0 {
+		t.Fatal("unattributed request in history")
+	}
+	q.err = nil
+	check(403, valid, func(r *http.Request) { r.URL.Scheme = "https"; r.URL.Host = "invalid.example" })
+	check(403, valid, func(r *http.Request) { r.Header.Set("Upgrade", "websocket") })
+	check(403, valid, func(r *http.Request) { r.Method = http.MethodConnect })
+	t.Setenv("FIRST", "")
+	check(503, valid, nil)
+	q.row.AccessUntil = time.Now()
+	check(403, valid, nil)
+	if len(q.history) != 5 {
+		t.Fatal("missing audit record")
+	}
+}
+
+func TestRedaction(t *testing.T) {
+	h, _, tokens := fixture(t, "http://internal")
+	for raw, want := range map[string]string{
+		"/a?page=1&password=hello+there&page=2":    "/a?page=1&password=[REDACTED]&page=2",
+		"/a?q=a%26b%3Dc&token=comma,tail":          "/a?q=a%26b%3Dc&token=[REDACTED]",
+		"/a?first-secret=foo&param=first%2Dsecret": "/a?[REDACTED]&param=[REDACTED]",
+		"/a?foo=" + tokens["basic"]:                "/a?foo=[REDACTED]",
+		"/real%2Dpass":                             "", "/" + tokens["bearer"]: "", "/a?fail=%ZZ": "", "/" + strings.Repeat("a", 65537): "",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := h.target(u)
+		if want == "" && v != nil || want != "" && (v == nil || *v != want) {
+			t.Fatalf("wrong redaction, expected %q", want)
+		}
+	}
+}
+
+func TestStreamDeadline(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if started {
+				w.WriteHeader(201)
+				_ = http.NewResponseController(w).Flush()
+			}
+			<-r.Context().Done()
+		}))
+		h, q, tokens := fixture(t, upstream.URL)
+		server := httptest.NewServer(h)
+		r, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("X-Test-Key", tokens["header"])
+		q.row.AccessUntil = time.Now().Add(300 * time.Millisecond)
+		resp, err := server.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		server.Close()
+		upstream.Close()
+		item := <-q.history
+		if item.Outcome != "timeout" || int(*item.HttpStatus) != resp.StatusCode || started && (resp.StatusCode != 201 || readErr == nil) || !started && resp.StatusCode != 504 {
+			t.Fatalf("started=%v status=%d outcome=%v err=%v", started, resp.StatusCode, item.Outcome, readErr)
+		}
+	}
+}
+
+func TestIndependentServicesAndKeyRotation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Authorization") == "Bearer second-secret":
+			w.WriteHeader(404)
+		case r.Header.Get("X-Test-Key") == "rotated-secret":
+			w.WriteHeader(503)
+		default:
+			t.Error("wrong credential")
+		}
+	}))
+	h, q, tokens := fixture(t, upstream.URL)
+	call := func(auth string, status int, outcome string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/health", nil)
+		if auth == "bearer" {
+			r.Header.Set("Authorization", "Bearer "+tokens[auth])
+		} else {
+			r.Header.Set("X-Test-Key", tokens[auth])
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		entry := <-q.history
+		if w.Code != status || entry.Outcome != outcome || *entry.RequestTarget != "/health" {
+			t.Fatal(w.Code, entry)
+		}
+	}
+	t.Setenv("FIRST", "")
+	call("header", 503, "unavailable")
+	call("bearer", 404, "upstream")
+	t.Setenv("FIRST", "rotated-secret")
+	h = New(h.deployment, h.key, q)
+	defer h.transport.CloseIdleConnections()
+	call("header", 503, "upstream")
+	upstream.Close()
+	call("header", 502, "transport_error")
+}

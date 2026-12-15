@@ -88,6 +88,36 @@ func (e AnalyticsOverviewBucket) Valid() bool {
 	}
 }
 
+// Defines values for BrokerRequestOutcome.
+const (
+	BrokerRequestOutcomeClientDisconnected BrokerRequestOutcome = "client_disconnected"
+	BrokerRequestOutcomeDenied             BrokerRequestOutcome = "denied"
+	BrokerRequestOutcomeTimeout            BrokerRequestOutcome = "timeout"
+	BrokerRequestOutcomeTransportError     BrokerRequestOutcome = "transport_error"
+	BrokerRequestOutcomeUnavailable        BrokerRequestOutcome = "unavailable"
+	BrokerRequestOutcomeUpstream           BrokerRequestOutcome = "upstream"
+)
+
+// Valid indicates whether the value is a known member of the BrokerRequestOutcome enum.
+func (e BrokerRequestOutcome) Valid() bool {
+	switch e {
+	case BrokerRequestOutcomeClientDisconnected:
+		return true
+	case BrokerRequestOutcomeDenied:
+		return true
+	case BrokerRequestOutcomeTimeout:
+		return true
+	case BrokerRequestOutcomeTransportError:
+		return true
+	case BrokerRequestOutcomeUnavailable:
+		return true
+	case BrokerRequestOutcomeUpstream:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserAuthSessionMode.
 const (
 	APIOnly   BrowserAuthSessionMode = "api_only"
@@ -1237,6 +1267,33 @@ type AnalyticsOverviewBucket string
 // AuthFile defines model for AuthFile.
 type AuthFile = json.RawMessage
 
+// BrokerRequest defines model for BrokerRequest.
+type BrokerRequest struct {
+	DurationMs int                  `json:"duration_ms"`
+	HTTPStatus *int                 `json:"http_status"`
+	ID         string               `json:"id"`
+	Method     string               `json:"method"`
+	Outcome    BrokerRequestOutcome `json:"outcome"`
+	Phase      string               `json:"phase"`
+
+	// RequestTarget Redacted path and query for display, null when withheld.
+	RequestTarget *string `json:"request_target"`
+
+	// ServiceCode Current service code, null if removed.
+	ServiceCode *string            `json:"service_code"`
+	ServiceID   openapi_types.UUID `json:"service_id"`
+	StartedAt   time.Time          `json:"started_at"`
+}
+
+// BrokerRequestOutcome defines model for BrokerRequest.Outcome.
+type BrokerRequestOutcome string
+
+// BrokerRequestPage defines model for BrokerRequestPage.
+type BrokerRequestPage struct {
+	Items      []BrokerRequest `json:"items"`
+	NextCursor *string         `json:"next_cursor"`
+}
+
 // BrowserAuthSession defines model for BrowserAuthSession.
 type BrowserAuthSession struct {
 	Authenticated bool                   `json:"authenticated"`
@@ -2218,6 +2275,14 @@ type CreateRunParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
 }
 
+// ListBrokerRequestsParams defines parameters for ListBrokerRequests.
+type ListBrokerRequestsParams struct {
+	Limit      *int                `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor     *string             `form:"cursor,omitempty" json:"cursor,omitempty"`
+	ServiceID  *openapi_types.UUID `form:"service_id,omitempty" json:"service_id,omitempty"`
+	ErrorsOnly *bool               `form:"errors_only,omitempty" json:"errors_only,omitempty"`
+}
+
 // SendMessageParams defines parameters for SendMessage.
 type SendMessageParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
@@ -3183,6 +3248,11 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid} (the `GetRun` operationId).
 	GetRun(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListBrokerRequests List broker requests for a run
+	//
+	// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
+	ListBrokerRequests(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CancelRun Cancel Run
 	//
 	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/cancel (the `CancelRun` operationId).
@@ -3862,6 +3932,21 @@ func (c *Client) CreateRun(ctx context.Context, sid openapi_types.UUID, params *
 // Corresponds with GET /api/v1/sessions/{sid}/runs/{rid} (the `GetRun` operationId).
 func (c *Client) GetRun(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetRunRequest(c.Server, sid, rid)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListBrokerRequests List broker requests for a run
+//
+// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
+func (c *Client) ListBrokerRequests(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListBrokerRequestsRequest(c.Server, sid, rid, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5911,6 +5996,110 @@ func NewGetRunRequest(server string, sid openapi_types.UUID, rid openapi_types.U
 	return req, nil
 }
 
+// NewListBrokerRequestsRequest constructs an http.Request for the ListBrokerRequests method
+func NewListBrokerRequestsRequest(server string, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "sid", sid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "rid", rid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/sessions/%s/runs/%s/broker-requests", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ServiceID != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "service_id", *params.ServiceID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: "uuid"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.ErrorsOnly != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "errors_only", *params.ErrorsOnly, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewCancelRunRequest constructs an http.Request for the CancelRun method
 func NewCancelRunRequest(server string, sid openapi_types.UUID, rid openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -6724,6 +6913,13 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid} (the `GetRun` operationId).
 	GetRunWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetRunHTTPResponse, error)
+
+	// ListBrokerRequestsWithResponse List broker requests for a run
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
+	ListBrokerRequestsWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*ListBrokerRequestsHTTPResponse, error)
 
 	// CancelRunWithResponse Cancel Run
 	//
@@ -8719,6 +8915,103 @@ func (r GetRunHTTPResponse) ContentType() string {
 	return ""
 }
 
+type ListBrokerRequestsHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *BrokerRequestPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *ErrorResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *ErrorResponse
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *ErrorResponse
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *ErrorResponse
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *ErrorResponse
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *ErrorResponse
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *ErrorResponse
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON200() *BrokerRequestPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON400() *ErrorResponse {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON401() *ErrorResponse {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON404() *ErrorResponse {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON409() *ErrorResponse {
+	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON413() *ErrorResponse {
+	return r.JSON413
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON415() *ErrorResponse {
+	return r.JSON415
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON422() *ErrorResponse {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r ListBrokerRequestsHTTPResponse) GetJSON503() *ErrorResponse {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListBrokerRequestsHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListBrokerRequestsHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListBrokerRequestsHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListBrokerRequestsHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type CancelRunHTTPResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -9834,6 +10127,19 @@ func (c *ClientWithResponses) GetRunWithResponse(ctx context.Context, sid openap
 		return nil, err
 	}
 	return ParseGetRunHTTPResponse(rsp)
+}
+
+// ListBrokerRequestsWithResponse List broker requests for a run
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
+func (c *ClientWithResponses) ListBrokerRequestsWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*ListBrokerRequestsHTTPResponse, error) {
+	rsp, err := c.ListBrokerRequests(ctx, sid, rid, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListBrokerRequestsHTTPResponse(rsp)
 }
 
 // CancelRunWithResponse Cancel Run
@@ -11469,6 +11775,88 @@ func ParseGetRunHTTPResponse(rsp *http.Response) (*GetRunHTTPResponse, error) {
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest Run
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListBrokerRequestsHTTPResponse parses an HTTP response from a ListBrokerRequestsWithResponse call
+func ParseListBrokerRequestsHTTPResponse(rsp *http.Response) (*ListBrokerRequestsHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListBrokerRequestsHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrokerRequestPage
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
