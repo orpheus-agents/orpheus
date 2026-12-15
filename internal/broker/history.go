@@ -75,10 +75,6 @@ func (h *Handler) finish(ctx context.Context, e *event) {
 	}
 	if e.RunID != uuid.Nil {
 		logger = logger.With("run_id", e.RunID, "phase", e.Phase, "method", e.Method)
-		if e.RequestTarget != nil {
-			path, _, _ := strings.Cut(*e.RequestTarget, "?")
-			logger = logger.With("path", path)
-		}
 		// HTTP/1 writes the terminating chunk and trailers only after ServeHTTP
 		// returns. Keep that path independent of database latency.
 		row := e.RecordBrokerRequestParams

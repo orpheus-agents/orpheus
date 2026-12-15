@@ -28,6 +28,8 @@ one service. The broker supplies the upstream credential when forwarding.
    both directly and through the HTTPS ingress.
    Keep port 9100 private for `/ready`, `/health` and Prometheus `/metrics`.
    Both listeners accept the same host and port settings as `serve`.
+   They close idle connections after 90 seconds. Configure your proxy to retire
+   idle upstream connections sooner, for example after 60 seconds.
 5. Provide upstream credentials to the broker. Keep their source names out
    of direct services, `HARNESS_ENV_ALLOWLIST` and manual `env_from`. A missing
    credential causes 503 for requests to that service.
@@ -77,7 +79,8 @@ and pass `next_cursor` as `cursor` with the same filters. The newest IDs come
 first. Page size defaults to 50 and accepts 1–100. A missing service code
 means its UUID is no longer configured. The history includes query values
 with recognized credentials masked. Treat search terms and other parameters
-as potentially sensitive. Logs omit the query and include the record ID.
+as potentially sensitive. Broker logs omit both the path and the query.
+Use `broker_request_id` to find the corresponding entry in the run history.
 
 ## HTTP boundary
 
