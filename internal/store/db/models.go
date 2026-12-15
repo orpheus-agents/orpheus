@@ -21,6 +21,19 @@ type AccountLimitObservation struct {
 	Snapshot          json.RawMessage `json:"snapshot"`
 }
 
+type BrokerRequest struct {
+	ID            int64     `json:"id"`
+	RunID         uuid.UUID `json:"run_id"`
+	ServiceID     uuid.UUID `json:"service_id"`
+	StartedAt     time.Time `json:"started_at"`
+	DurationMs    int       `json:"duration_ms"`
+	HttpStatus    *int16    `json:"http_status"`
+	Outcome       string    `json:"outcome"`
+	Phase         string    `json:"phase"`
+	Method        string    `json:"method"`
+	RequestTarget *string   `json:"request_target"`
+}
+
 type BrowserLoginRequest struct {
 	ID                  string    `json:"id"`
 	RequestID           string    `json:"request_id"`

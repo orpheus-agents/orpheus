@@ -1,0 +1,96 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/internal/broker/token"
+	"golang.org/x/net/http/httpguts"
+)
+
+type BrokerConfig struct {
+	Auth   string  `toml:"auth"`
+	Header *string `toml:"header"`
+}
+
+func validAuthHeader(name string) bool {
+	name = http.CanonicalHeaderKey(name)
+	switch name {
+	case "Authorization", "Host", "Content-Length", "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade", "Forwarded", "Cookie", "Set-Cookie", "Via", "Expect", "Content-Type", "Content-Encoding", "User-Agent", "Accept-Encoding":
+		return false
+	}
+	return httpguts.ValidHeaderFieldName(name) && !strings.HasPrefix(name, "X-Forwarded-")
+}
+
+func (s Service) validBroker() bool {
+	if s.Delivery == "direct" {
+		return s.Broker == nil
+	}
+	if s.Delivery != "broker" || s.Broker == nil {
+		return false
+	}
+	endpoint := false
+	for _, v := range s.Environment {
+		endpoint = endpoint || v.From != ""
+	}
+	if !endpoint {
+		return false
+	}
+	switch s.Broker.Auth {
+	case "header":
+		return s.Broker.Header != nil && validAuthHeader(*s.Broker.Header) && len(s.Credentials) == 1
+	case "bearer":
+		return s.Broker.Header == nil && len(s.Credentials) == 1
+	case "basic":
+		u, uok := s.Credentials["username"]
+		p, pok := s.Credentials["password"]
+		return s.Broker.Header == nil && len(s.Credentials) == 2 && uok && pok && u.destination() != p.destination()
+	}
+	return false
+}
+
+func (p *Deployment) indexServices() error {
+	p.ServiceCodeByID = make(map[uuid.UUID]string)
+	p.brokerSources = make(map[string]bool)
+	for code, s := range p.Services {
+		if s.ID == uuid.Nil || p.ServiceCodeByID[s.ID] != "" {
+			return fmt.Errorf("service %q requires a unique nonzero UUID", code)
+		}
+		p.ServiceCodeByID[s.ID] = code
+		if s.Broker != nil {
+			for _, c := range s.Credentials {
+				p.brokerSources[c.Env] = true
+			}
+		}
+	}
+	for code, s := range p.Services {
+		if s.Broker != nil {
+			continue
+		}
+		for _, c := range s.Credentials {
+			if p.brokerSources[c.Env] {
+				return fmt.Errorf("direct service %q uses a broker credential", code)
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Deployment) setupWorker() error {
+	if len(p.brokerSources) == 0 {
+		return nil
+	}
+	origin := os.Getenv("BROKER_PUBLIC_URL")
+	u, err := url.Parse(origin)
+	if err != nil || !validEndpoint(origin) || u.Scheme != "https" || u.Path != "" {
+		return errors.New("BROKER_PUBLIC_URL must be an HTTPS origin without a path")
+	}
+	p.origin = u
+	p.signer, err = token.ParseKey(os.Getenv("BROKER_SIGNING_KEY"))
+	return err
+}

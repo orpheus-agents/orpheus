@@ -122,7 +122,7 @@ func (e *Executor) hookEnvironment(ctx context.Context, record store.SessionReco
 		}
 		return nil, err
 	}
-	env, err = e.Store.Deployment.ResolveEnvironment(config.EnvironmentInput{Services: record.Configuration.Public.Sandbox.Services, EnvFrom: record.Configuration.Public.Sandbox.EnvFrom, Env: env}, config.EnvironmentInput{Services: runServices, EnvFrom: runEnvFrom, Env: runEnv}, e.Store.Settings.HarnessEnvAllowlist)
+	env, err = e.Store.Deployment.ResolveEnvironment(config.EnvironmentInput{SessionID: e.ID, Services: record.Configuration.Public.Sandbox.Services, EnvFrom: record.Configuration.Public.Sandbox.EnvFrom, Env: env}, config.EnvironmentInput{Services: runServices, EnvFrom: runEnvFrom, Env: runEnv}, e.Store.Settings.HarnessEnvAllowlist)
 	if err != nil {
 		return nil, harness.Failure("hook_environment_unavailable", err.Error())
 	}

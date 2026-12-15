@@ -1339,6 +1339,36 @@ components:
                 - type
             title: MessageItem
             type: object
+        BrokerRequest:
+            type: object
+            required: [id, started_at, duration_ms, service_id, service_code, method, request_target, phase, outcome, http_status]
+            properties:
+                id: {type: string}
+                started_at: {type: string, format: date-time}
+                duration_ms: {type: integer}
+                service_id: {type: string, format: uuid}
+                service_code:
+                    description: Current service code, null if removed.
+                    anyOf: [{type: string}, {type: "null"}]
+                method: {type: string}
+                request_target:
+                    description: Redacted path and query for display, null when withheld.
+                    anyOf: [{type: string}, {type: "null"}]
+                phase: {type: string}
+                outcome:
+                    type: string
+                    enum: [upstream, denied, unavailable, transport_error, timeout, client_disconnected]
+                http_status:
+                    anyOf: [{type: integer}, {type: "null"}]
+        BrokerRequestPage:
+            type: object
+            required: [items, next_cursor]
+            properties:
+                items:
+                    type: array
+                    items: {$ref: '#/components/schemas/BrokerRequest'}
+                next_cursor:
+                    anyOf: [{type: string}, {type: "null"}]
         RunPage:
             properties:
                 items:
@@ -3798,6 +3828,96 @@ paths:
                 - HTTPBearer: []
                 - BrowserSession: []
             summary: Read Run
+    /api/v1/sessions/{sid}/runs/{rid}/broker-requests:
+        get:
+            description: List broker requests for a run
+            operationId: list_broker_requests
+            parameters:
+                - in: path
+                  name: sid
+                  required: true
+                  schema:
+                    format: uuid
+                    title: Sid
+                    type: string
+                - in: path
+                  name: rid
+                  required: true
+                  schema:
+                    format: uuid
+                    title: Rid
+                    type: string
+                - in: query
+                  name: limit
+                  schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+                - in: query
+                  name: cursor
+                  schema: {type: string}
+                - in: query
+                  name: service_id
+                  schema: {type: string, format: uuid}
+                - in: query
+                  name: errors_only
+                  schema: {type: boolean, default: false}
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/BrokerRequestPage'
+                    description: Successful Response
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request
+                "401":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Unauthorized
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Not Found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Conflict
+                "413":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Content Too Large
+                "415":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Unsupported Media Type
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Unprocessable Content
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Service Unavailable
+            security:
+                - HTTPBearer: []
+                - BrowserSession: []
+            summary: List broker requests for a run
     /api/v1/sessions/{sid}/runs/{rid}/cancel:
         post:
             description: Cancel Run

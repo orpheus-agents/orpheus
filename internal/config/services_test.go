@@ -12,6 +12,7 @@ import (
 )
 
 const directService = `[services.registry]
+id = "141ef487-f553-4629-a792-9cdb928fee4e"
 name = " Registry "
 description = " Image registry "
 delivery = "direct"
@@ -60,7 +61,7 @@ func TestServiceConfiguration(t *testing.T) {
 	if _, err := ReadDeployment(strings.NewReader(strings.Split(directService, "environment.REGISTRY")[0])); err == nil {
 		t.Fatal("accepted empty environment")
 	}
-	if _, err := ReadDeployment(strings.NewReader(directService + strings.Replace(directService, "services.registry", "services.other", 1))); err != nil {
+	if _, err := ReadDeployment(strings.NewReader(directService + strings.NewReplacer("services.registry", "services.other", "141ef487", "241ef487").Replace(directService))); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := ReadDeployment(strings.NewReader("")); err != nil || len(p.Services) != 0 {

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/llm"
 	"github.com/orpheus-agents/orpheus/internal/secret"
 	"github.com/orpheus-agents/orpheus/internal/session"
@@ -22,9 +24,13 @@ import (
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-var reserved = strings.Fields(`ALL_PROXY NO_PROXY HTTP_PROXY HTTPS_PROXY all_proxy no_proxy http_proxy https_proxy HOME CODEX_HOME ORPHEUS_LAUNCH_ID ORPHEUS_HOOK_OPERATION_ID ORPHEUS_SESSION_ID ORPHEUS_WORKSPACE_PATH ORPHEUS_RUN_ID ORPHEUS_INPUT_FINGERPRINT ORPHEUS_AGENT_STATUS ORPHEUS_STOP_REASON ORPHEUS_BROWSER_AUTH ORPHEUS_PUBLIC_URL SAML_SP_ENTITY_ID SAML_IDP_METADATA_FILE SAML_SP_CERT_FILE SAML_SP_KEY_FILE BROWSER_SESSION_TTL_SECONDS PUBLIC_API_KEYS OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID CHATGPT_BASE_URL ENV_ENCRYPTION_KEY AGENTBOX_API_KEY`)
+var reserved = strings.Fields(`BROKER_SIGNING_KEY ALL_PROXY NO_PROXY HTTP_PROXY HTTPS_PROXY all_proxy no_proxy http_proxy https_proxy HOME CODEX_HOME ORPHEUS_LAUNCH_ID ORPHEUS_HOOK_OPERATION_ID ORPHEUS_SESSION_ID ORPHEUS_WORKSPACE_PATH ORPHEUS_RUN_ID ORPHEUS_INPUT_FINGERPRINT ORPHEUS_AGENT_STATUS ORPHEUS_STOP_REASON ORPHEUS_BROWSER_AUTH ORPHEUS_PUBLIC_URL SAML_SP_ENTITY_ID SAML_IDP_METADATA_FILE SAML_SP_CERT_FILE SAML_SP_KEY_FILE BROWSER_SESSION_TTL_SECONDS PUBLIC_API_KEYS OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID CHATGPT_BASE_URL ENV_ENCRYPTION_KEY AGENTBOX_API_KEY`)
 
 type Deployment struct {
+	ServiceCodeByID  map[uuid.UUID]string
+	brokerSources    map[string]bool
+	origin           *url.URL
+	signer           *token.Key
 	Services         map[string]Service                 `toml:"services"`
 	CredentialStores map[string]session.CredentialStore `toml:"credential_stores"`
 }
@@ -48,6 +54,9 @@ func ReadDeployment(r io.Reader) (Deployment, error) {
 		return out, err
 	}
 	out.Services = services
+	if err := out.indexServices(); err != nil {
+		return out, err
+	}
 	for name, raw := range source.CredentialStores {
 		value := session.CredentialStore{Type: "s3", Bucket: raw.Bucket, Region: "us-east-1", EndpointURL: raw.EndpointURL}
 		if raw.Type != nil {
@@ -329,6 +338,16 @@ func (s Settings) Runtime(api bool) (Deployment, *secret.Cipher, error) {
 	p, err := LoadDeployment(s.ConfigFile)
 	if err != nil {
 		return p, nil, err
+	}
+	for _, ref := range s.HarnessEnvAllowlist {
+		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" {
+			return p, nil, errors.New("HARNESS_ENV_ALLOWLIST contains a broker secret")
+		}
+	}
+	if !api {
+		if err := p.setupWorker(); err != nil {
+			return p, nil, err
+		}
 	}
 	c, err := secret.New(s.EnvEncryptionKey)
 	return p, c, err

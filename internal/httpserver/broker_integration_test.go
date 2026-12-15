@@ -1,0 +1,119 @@
+//go:build integration
+
+package httpserver
+
+import (
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/internal/api"
+	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
+)
+
+func TestBrokerRequestHistory(t *testing.T) {
+	server, s := testServer(t)
+	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", validBody, uuid.NewString(), 202))
+	path := "/api/v1/sessions/" + a.SessionID.String() + "/runs/" + a.RunID.String() + "/broker-requests"
+	get := func(q string) api.BrokerRequestPage {
+		return decodeHTTP[api.BrokerRequestPage](t, externalRequest(t, server, "GET", path+q, "", "", 200))
+	}
+	if p := get(""); p.Items == nil || len(p.Items) != 0 || p.NextCursor != nil {
+		t.Fatal(p)
+	}
+	id, gone := uuid.New(), uuid.New()
+	s.Deployment.ServiceCodeByID = map[uuid.UUID]string{id: "current"}
+	for _, v := range []struct {
+		id      uuid.UUID
+		status  int16
+		outcome string
+	}{{id, 200, "upstream"}, {gone, 403, "denied"}, {id, 404, "upstream"}} {
+		_, err := db.New(s.Pool).RecordBrokerRequest(t.Context(), db.RecordBrokerRequestParams{RunID: a.RunID, ServiceID: v.id, StartedAt: time.Now(), HttpStatus: &v.status, Method: "GET", Phase: "agent", Outcome: v.outcome})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := get("?limit=1")
+	if len(p.Items) != 1 || p.NextCursor == nil || p.Items[0].ServiceCode == nil || *p.Items[0].ServiceCode != "current" || *p.Items[0].HTTPStatus != 404 {
+		t.Fatal(p)
+	}
+	cursor := "?cursor=" + url.QueryEscape(*p.NextCursor)
+	p = get(cursor)
+	if len(p.Items) != 2 || p.Items[0].ServiceCode != nil || p.Items[0].ServiceID != gone || p.NextCursor != nil {
+		t.Fatal(p)
+	}
+	if len(get("?errors_only=true").Items) != 2 || len(get("?service_id="+gone.String()).Items) != 1 {
+		t.Fatal("filters")
+	}
+	externalRequest(t, server, "GET", path+cursor+"&errors_only=true", "", "", 400)
+	externalRequest(t, server, "GET", strings.Replace(path, a.SessionID.String(), uuid.NewString(), 1), "", "", 404)
+}
+
+func TestBrokerAccess(t *testing.T) {
+	server, s := testServer(t)
+	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", validBody, uuid.NewString(), 202))
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := s.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(set string) { t.Helper(); exec("UPDATE runs SET "+set+" WHERE id=$1", a.RunID) }
+	check := func(code string, allowed bool, phase string) time.Time {
+		t.Helper()
+		got, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, Code: code})
+		if err != nil || got.RunID != a.RunID || time.Now().Before(got.AccessUntil) != allowed || got.Phase != phase {
+			t.Fatalf("%s: got %+v %v", code, got, err)
+		}
+		return got.AccessUntil
+	}
+	exec(`UPDATE sessions SET configuration=jsonb_set(configuration,'{public,sandbox,services}','["base"]') WHERE id=$1`, a.SessionID)
+	run(`services='["extra"]'`)
+	check("base", false, "preparation")
+	exec("UPDATE sessions SET sandbox_state='ready' WHERE id=$1", a.SessionID)
+	run("status='starting',phase='after_create'")
+	exec(`INSERT INTO hook_executions(id,session_id,run_id,name,status,deadline_at) VALUES($1,$2,$3,'after_create','running',now()+interval '1 minute')`, uuid.New(), a.SessionID, a.RunID)
+	check("base", true, "after_create")
+	check("extra", false, "after_create")
+	run("phase='before_run'")
+	exec("UPDATE hook_executions SET name='before_run' WHERE run_id=$1", a.RunID)
+	check("extra", true, "before_run")
+	exec("UPDATE hook_executions SET deadline_at=now() WHERE run_id=$1", a.RunID)
+	check("extra", false, "before_run")
+	exec("UPDATE hook_executions SET status='completed' WHERE run_id=$1", a.RunID)
+	check("base", false, "preparation")
+	exec(`INSERT INTO operations(id,session_id,run_id,kind,status,attempted_at) VALUES($1,$2,$3,'launch','sending',now())`, uuid.New(), a.SessionID, a.RunID)
+	deadline := check("base", true, "preparation")
+	for _, status := range []string{"uncertain", "confirmed"} {
+		exec("UPDATE operations SET status=$2 WHERE run_id=$1 AND kind='launch'", a.RunID, status)
+		if !check("base", true, "preparation").Equal(deadline) {
+			t.Fatalf("%s changed the launch deadline", status)
+		}
+		check("extra", false, "preparation")
+	}
+	exec("UPDATE operations SET status='uncertain' WHERE run_id=$1 AND kind='launch'", a.RunID)
+	exec("UPDATE operations SET attempted_at=now()-interval '6 minutes' WHERE run_id=$1", a.RunID)
+	check("base", false, "preparation")
+	run("execution_started_at=now(), deadline_at=now()+interval '1 minute',phase='agent'")
+	check("base", true, "agent")
+	check("extra", false, "agent")
+	run("status='running',deadline_at=now()")
+	check("base", false, "agent")
+	run("cancel_requested_at=now(),deadline_at=now()+interval '1 minute'")
+	check("base", false, "agent")
+	run("agent_status='cancelled',status='finalizing',phase='after_run'")
+	exec("UPDATE hook_executions SET name='after_run',status='running',deadline_at=now()+interval '1 minute' WHERE run_id=$1", a.RunID)
+	check("extra", true, "after_run")
+	exec("UPDATE sessions SET sandbox_state='paused' WHERE id=$1", a.SessionID)
+	check("base", false, "after_run")
+	run("status='cancelled'")
+	if _, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, Code: "base"}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+}
