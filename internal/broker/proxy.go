@@ -82,6 +82,8 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 	// Include 100 Continue and 103 Early Hints in the forwarding deadline.
 	_ = control.SetWriteDeadline(until)
 	if r.ContentLength != 0 {
+		// HTTP/1 otherwise drains the upload before relaying an early reply.
+		_ = control.EnableFullDuplex()
 		_ = control.SetReadDeadline(until)
 	}
 	proxy := httputil.ReverseProxy{
@@ -104,6 +106,10 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 			}
 			e.fail(w, status, outcome)
 		},
+	}
+	if r.ContentLength != 0 {
+		// Flush even a fixed-length reply before the transport closes the upload.
+		proxy.FlushInterval = -1
 	}
 	// A failed copy after headers must close the stream, not write another response.
 	defer func() {

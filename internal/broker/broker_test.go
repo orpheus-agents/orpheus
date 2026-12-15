@@ -423,3 +423,57 @@ func TestEarlyHintsUseForwardingDeadline(t *testing.T) {
 		t.Fatalf("invalid early hints: deadline=%v, status=%d", w.hintDeadline, w.Code)
 	}
 }
+
+func TestResponseBeforeUploadCompletes(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		control := http.NewResponseController(w)
+		if err := control.EnableFullDuplex(); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := io.ReadFull(r.Body, make([]byte, 1)); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Length", "2")
+		_, _ = io.WriteString(w, "ok")
+		_ = control.Flush()
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	q.row.AccessUntil = time.Now().Add(2 * time.Second)
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: broker\r\nX-Test-Key: "+tokens["header"]+"\r\nContent-Length: 2\r\n\r\nx"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || string(data) != "ok" {
+		t.Fatal(string(data), err)
+	}
+	if _, err := io.WriteString(conn, "y"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case entry := <-q.history:
+		if entry.Outcome != "upstream" {
+			t.Fatal(entry.Outcome)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing history")
+	}
+}
