@@ -17,6 +17,9 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
+// Keep connections alive beyond the proxy's 60-second idle timeout.
+const brokerIdleTimeout = 90 * time.Second
+
 func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool, publicAddr, systemAddr string) error {
 	p, err := config.LoadDeployment(settings.ConfigFile)
 	if err != nil {
@@ -30,7 +33,7 @@ func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool
 	defer h.Wait()
 	var ready atomic.Bool
 	public := brokerServer(publicAddr, h, 7*time.Second)
-	system := &http.Server{Addr: systemAddr, Handler: httpserver.SystemMux(&ready, h.Metrics()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 12}
+	system := &http.Server{Addr: systemAddr, Handler: httpserver.SystemMux(&ready, h.Metrics()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: brokerIdleTimeout, MaxHeaderBytes: 1 << 12}
 	return serve(ctx, public, system, &ready)
 }
 
@@ -38,7 +41,7 @@ func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool
 // two-second history write and for net/http to finish draining connections.
 func brokerServer(addr string, h http.Handler, grace time.Duration) *http.Server {
 	streams, stop := context.WithCancelCause(context.Background())
-	server := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, DisableGeneralOptionsHandler: true,
+	server := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: brokerIdleTimeout, DisableGeneralOptionsHandler: true,
 		BaseContext: func(net.Listener) context.Context { return streams }}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Context cancellation alone cannot interrupt a blocked upload or write.
