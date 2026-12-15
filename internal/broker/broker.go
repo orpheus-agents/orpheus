@@ -20,6 +20,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -70,7 +71,11 @@ func New(p config.Deployment, key *token.Key, q Queries) *Handler {
 
 func (h *Handler) Metrics() http.Handler {
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(h.count, h.duration)
+	registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		h.count, h.duration,
+	)
 	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }
 
