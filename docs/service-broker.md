@@ -17,12 +17,17 @@ one service. The broker supplies the upstream credential when forwarding.
    invalidates tokens held by running processes.
 4. Set `BROKER_PUBLIC_URL=https://broker.example.com` on the worker.
    Route the entire origin to the broker on port 8000. Preserve escaped
-   paths and queries. Disable raw request logging on the ingress. Keep
-   port 9100 private for `/ready`, `/health` and Prometheus `/metrics`.
+   paths and queries. Disable raw request logging and bypass all caches
+   on this origin. The same URL can route to different services or sessions.
+   The broker returns `Cache-Control: no-store` even for cacheable replies.
+   Keep port 9100 private for `/ready`, `/health` and Prometheus `/metrics`.
    Both listeners accept the same host and port settings as `serve`.
 5. Provide upstream credentials to the broker. Keep their source names out
    of direct services, `HARNESS_ENV_ALLOWLIST` and manual `env_from`. A missing
    credential causes 503 for requests to that service.
+6. In Kubernetes, allow at least ten seconds after the `preStop` hook for
+   [shutdown](#http-boundary). For a three-second hook, use a Pod
+   `terminationGracePeriodSeconds` of at least 13.
 
 ```toml
 [services.helpdesk]

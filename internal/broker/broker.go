@@ -116,6 +116,10 @@ type event struct {
 func (e *event) fail(w http.ResponseWriter, status int, outcome string) {
 	e.Outcome = outcome
 	e.HttpStatus = new(int16(status))
+	// HTTP/1 may drain an unread body while finalizing the response. Bound
+	// that read even when the request never reached the proxy.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(time.Second))
+	w.Header().Set("Cache-Control", "no-store")
 	http.Error(w, http.StatusText(status), status)
 }
 

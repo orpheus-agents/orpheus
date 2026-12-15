@@ -1,10 +1,12 @@
 package broker
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -277,6 +279,8 @@ func TestSharedOriginDoesNotForwardCookies(t *testing.T) {
 		if r.Header.Get("Cookie") != "" {
 			t.Error("cookie reached upstream")
 		}
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("CDN-Cache-Control", "public")
 		http.SetCookie(w, &http.Cookie{Name: "session", Value: "private", Path: "/"})
 	}))
 	defer upstream.Close()
@@ -305,6 +309,9 @@ func TestSharedOriginDoesNotForwardCookies(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = res.Body.Close()
+		if res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("CDN-Cache-Control") != "" {
+			t.Fatal("cacheable broker response")
+		}
 		if res.StatusCode != 200 || len(res.Cookies()) != 0 || len(jar.Cookies(req.URL)) != 0 {
 			t.Fatal("unexpected response or cookie")
 		}
@@ -338,5 +345,30 @@ func TestFlushBeforeHistory(t *testing.T) {
 	data, err := io.ReadAll(res.Body)
 	if err != nil || string(data) != "ok" {
 		t.Fatal(string(data), err)
+	}
+}
+
+func TestRejectedUploadDoesNotWaitForBody(t *testing.T) {
+	h, _, _ := fixture(t, "http://internal")
+	server := httptest.NewServer(h)
+	defer server.Close()
+	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "POST / HTTP/1.1\r\nHost: broker\r\nContent-Length: 42\r\n\r\nx"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != 401 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal(res.StatusCode)
 	}
 }

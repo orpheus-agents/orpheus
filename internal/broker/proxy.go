@@ -77,6 +77,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 				return errors.New("protocol switch not supported")
 			}
 			resp.Header.Del("Set-Cookie")
+			resp.Header.Set("Cache-Control", "no-store")
+			resp.Header.Del("CDN-Cache-Control")
+			resp.Header.Del("Surrogate-Control")
 			_ = control.SetWriteDeadline(until)
 			e.HttpStatus = new(int16(resp.StatusCode))
 			e.Outcome = "upstream"
