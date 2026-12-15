@@ -21,6 +21,13 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
+func TestBrokerKeepAliveOutlastsProxy(t *testing.T) {
+	server := brokerServer(":0", http.NotFoundHandler(), time.Second)
+	if server.IdleTimeout <= time.Minute {
+		t.Fatalf("broker idle timeout %v must exceed 60s", server.IdleTimeout)
+	}
+}
+
 func TestBrokerCommand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orpheus.toml")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
