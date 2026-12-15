@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -74,6 +75,39 @@ func fixture(t *testing.T, endpoint string) (*Handler, *accessStore, map[string]
 	t.Cleanup(h.transport.CloseIdleConnections)
 	t.Cleanup(h.Wait)
 	return h, q, tokens
+}
+
+func TestBrokerLogsOmitRequestTarget(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	const target = "/v1/users/customer%40example.org?search=private"
+	r := httptest.NewRequest(http.MethodGet, target, nil)
+	r.Header.Set("X-Test-Key", tokens["header"])
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	h.Wait()
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("unexpected status %d", w.Code)
+	}
+	if len(q.history) != 1 {
+		t.Fatalf("expected one history entry, got %d", len(q.history))
+	}
+	if entry := <-q.history; entry.RequestTarget == nil || *entry.RequestTarget != target {
+		t.Fatal("request target missing from run history")
+	}
+	line := logs.String()
+	if !strings.Contains(line, `"broker_request_id":12`) || !strings.Contains(line, q.row.RunID.String()) {
+		t.Fatalf("missing correlation IDs in log: %s", line)
+	}
+	if strings.Contains(line, "customer") || strings.Contains(line, "private") {
+		t.Fatalf("request target in log: %s", line)
+	}
 }
 
 func TestProxy(t *testing.T) {
