@@ -94,6 +94,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 			if resp.StatusCode == http.StatusSwitchingProtocols {
 				return errors.New("protocol switch not supported")
 			}
+			filterRedirect(resp)
 			e.HttpStatus = new(int16(resp.StatusCode))
 			e.Outcome = "upstream"
 			return nil

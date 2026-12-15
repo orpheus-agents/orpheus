@@ -47,7 +47,8 @@ environment.HELPDESK_URL = { from = "endpoint" }
 Here the client sends the token in `X-API-Key` to
 `https://broker.example.com/api`. The broker changes only the origin and
 authentication. The client can access every path on the upstream host.
-Redirects go back to the client.
+The broker never follows redirects. See [the HTTP boundary](#http-boundary)
+before enabling automatic redirects in a client.
 
 For `broker = { auth = "bearer" }`, use one credential and send
 `Authorization: Bearer <token>`. For `broker = { auth = "basic" }`, define
@@ -76,6 +77,15 @@ with recognized credentials masked. Treat search terms and other parameters
 as potentially sensitive. Logs omit the query and include the record ID.
 
 ## HTTP boundary
+
+Send tokens only to the configured HTTPS broker origin. The broker converts
+same-origin redirects to paths on the broker. For other destinations, including
+a different scheme or port, it returns the 3xx status and body without
+`Location`. This applies to every authentication mode. Clients that need
+external redirects, for example to download a file, require separate handling.
+Never copy the token to another host. Configure a client redirect policy
+such as [Go's CheckRedirect](https://pkg.go.dev/net/http#Client) to enforce
+the same origin when using custom headers.
 
 All services share the broker origin. The broker drops request `Cookie` and
 response `Set-Cookie` headers to prevent a shared cookie jar from passing a
