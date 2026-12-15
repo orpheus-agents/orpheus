@@ -78,6 +78,11 @@ as potentially sensitive. Logs omit the query and include the record ID.
 
 ## HTTP boundary
 
+Send one token in the configured header or authorization scheme. Duplicate
+credentials are rejected. A header configured by another service retains
+its ordinary meaning when it contains no broker token. Use a dedicated API
+key header to avoid collisions with client or proxy defaults.
+
 Send tokens only to the configured HTTPS broker origin. The broker converts
 same-origin redirects to paths on the broker. For other destinations, including
 a different scheme or port, it returns the 3xx status and body without

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,12 @@ func (h *Handler) credential(r *http.Request) (carrier, bool) {
 	for name := range h.headers {
 		values := r.Header.Values(name)
 		if len(values) == 0 {
+			continue
+		}
+		// Another service can use an ordinary header as its token carrier.
+		// Leave application metadata alone, but reject ambiguous or repeated
+		// credentials before sending anything upstream.
+		if name != "Authorization" && !slices.ContainsFunc(values, token.ContainsPrefix) {
 			continue
 		}
 		if len(values) != 1 || c.auth != "" {

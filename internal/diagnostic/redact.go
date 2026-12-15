@@ -142,3 +142,10 @@ func (r *Redactor) Clean(value string) (string, bool) {
 	}
 	return value, true
 }
+
+// Safe reports whether Clean permits publishing the original value.
+// Uppercasing percent escapes for secret matching alone is harmless.
+func (r *Redactor) Safe(value string) (safe, ok bool) {
+	clean, ok := r.Clean(value)
+	return ok && (clean == value || clean == percentEscape.ReplaceAllStringFunc(value, strings.ToUpper)), ok
+}

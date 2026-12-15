@@ -23,6 +23,9 @@ func ParseKey(raw string) (*Key, error) {
 
 const prefix = "orb1."
 
+// ContainsPrefix identifies candidate headers. Only Verify authenticates a token.
+func ContainsPrefix(value string) bool { return strings.Contains(value, prefix) }
+
 func (k *Key) mac(s string) []byte {
 	h := hmac.New(sha256.New, k.key[:])
 	h.Write([]byte(s))

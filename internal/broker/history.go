@@ -18,7 +18,7 @@ func (h *Handler) target(u *url.URL) *string {
 		return nil
 	}
 	for _, v := range []string{path, u.Path} {
-		if clean, ok := h.redactor.Clean(v); !ok || clean != v {
+		if safe, _ := h.redactor.Safe(v); !safe {
 			return nil
 		}
 	}
@@ -36,22 +36,22 @@ func (h *Handler) target(u *url.URL) *string {
 		if err != nil {
 			return nil
 		}
-		safe, ok := h.redactor.Clean(name)
+		safe, ok := h.redactor.Safe(name)
 		if !ok {
 			return nil
 		}
-		if safe != name {
+		if !safe {
 			pairs[i] = "[REDACTED]"
 			continue
 		}
 		pair := name + "=" + value
-		clean, ok := h.redactor.Clean(pair)
+		safe, ok = h.redactor.Safe(pair)
 		if !ok {
 			return nil
 		}
 		pairs[i] = url.QueryEscape(name)
 		if hasValue {
-			if clean != pair {
+			if !safe {
 				pairs[i] += "=[REDACTED]"
 			} else {
 				pairs[i] += "=" + url.QueryEscape(value)

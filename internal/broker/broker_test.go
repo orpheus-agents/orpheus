@@ -189,6 +189,8 @@ func TestDenied(t *testing.T) {
 func TestRedaction(t *testing.T) {
 	h, _, tokens := fixture(t, "http://internal")
 	for raw, want := range map[string]string{
+		"/a%2fb?key%252f=val%252a":                 "/a%2fb?key%252f=val%252a",
+		"/real%2dpass":                             "",
 		"/a?page=1&password=hello+there&page=2":    "/a?page=1&password=[REDACTED]&page=2",
 		"/a?q=a%26b%3Dc&token=comma,tail":          "/a?q=a%26b%3Dc&token=[REDACTED]",
 		"/a?first-secret=foo&param=first%2Dsecret": "/a?[REDACTED]&param=[REDACTED]",
@@ -475,5 +477,40 @@ func TestResponseBeforeUploadCompletes(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing history")
+	}
+}
+
+func TestHeaderScope(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer second-secret" || r.Header.Get("Accept") != "application/json" {
+			t.Error("wrong forwarded headers")
+		}
+		w.WriteHeader(204)
+	}))
+	defer upstream.Close()
+	h, _, tokens := fixture(t, upstream.URL)
+	service := h.deployment.Services["header"]
+	service.Broker.Header = new("Accept")
+	scoped := New(h.deployment, h.key, h.queries)
+	defer scoped.Wait()
+	defer scoped.transport.CloseIdleConnections()
+	for _, tc := range []struct {
+		values []string
+		want   int
+	}{
+		{[]string{"application/json"}, 204},
+		{[]string{"application/json", "text/plain"}, 204},
+		{[]string{tokens["header"]}, 401},
+		{[]string{"application/json", tokens["header"]}, 401},
+		{[]string{"application/json, " + tokens["header"]}, 401},
+	} {
+		r := httptest.NewRequest("GET", "/items", nil)
+		r.Header.Set("Authorization", "Bearer "+tokens["bearer"])
+		r.Header["Accept"] = tc.values
+		w := httptest.NewRecorder()
+		scoped.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("status=%d, want %d", w.Code, tc.want)
+		}
 	}
 }
