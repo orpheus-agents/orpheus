@@ -50,7 +50,10 @@ reference to `endpoint` or `endpoint.host`.
 ## Access and history
 
 Access requires a ready sandbox and an active hook, harness launch (up to
-five minutes) or agent execution within its deadline. Run-level services
+five minutes) or agent execution within its deadline. If the sandbox loses
+the launch acknowledgement, the process can still initialize during the
+original five minutes. Reconnecting never extends that deadline.
+Run-level services
 apply only to the current run's before and after hooks. A copied token can
 be used anywhere during authorized periods, including future runs of the
 same session. Existing harness processes retain their environment.

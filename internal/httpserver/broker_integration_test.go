@@ -65,12 +65,13 @@ func TestBrokerAccess(t *testing.T) {
 		}
 	}
 	run := func(set string) { t.Helper(); exec("UPDATE runs SET "+set+" WHERE id=$1", a.RunID) }
-	check := func(code string, allowed bool, phase string) {
+	check := func(code string, allowed bool, phase string) time.Time {
 		t.Helper()
 		got, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, Code: code})
 		if err != nil || got.RunID != a.RunID || time.Now().Before(got.AccessUntil) != allowed || got.Phase != phase {
 			t.Fatalf("%s: got %+v %v", code, got, err)
 		}
+		return got.AccessUntil
 	}
 	exec(`UPDATE sessions SET configuration=jsonb_set(configuration,'{public,sandbox,services}','["base"]') WHERE id=$1`, a.SessionID)
 	run(`services='["extra"]'`)
@@ -88,8 +89,15 @@ func TestBrokerAccess(t *testing.T) {
 	exec("UPDATE hook_executions SET status='completed' WHERE run_id=$1", a.RunID)
 	check("base", false, "preparation")
 	exec(`INSERT INTO operations(id,session_id,run_id,kind,status,attempted_at) VALUES($1,$2,$3,'launch','sending',now())`, uuid.New(), a.SessionID, a.RunID)
-	check("base", true, "preparation")
-	check("extra", false, "preparation")
+	deadline := check("base", true, "preparation")
+	for _, status := range []string{"uncertain", "confirmed"} {
+		exec("UPDATE operations SET status=$2 WHERE run_id=$1 AND kind='launch'", a.RunID, status)
+		if !check("base", true, "preparation").Equal(deadline) {
+			t.Fatalf("%s changed the launch deadline", status)
+		}
+		check("extra", false, "preparation")
+	}
+	exec("UPDATE operations SET status='uncertain' WHERE run_id=$1 AND kind='launch'", a.RunID)
 	exec("UPDATE operations SET attempted_at=now()-interval '6 minutes' WHERE run_id=$1", a.RunID)
 	check("base", false, "preparation")
 	run("execution_started_at=now(), deadline_at=now()+interval '1 minute',phase='agent'")

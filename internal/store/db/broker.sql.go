@@ -30,7 +30,7 @@ SELECT r.id AS run_id, CASE
       WHEN r.status = 'starting' THEN (
         SELECT o.attempted_at + interval '5 minutes' FROM operations o
         WHERE o.session_id = s.id AND o.run_id = r.id AND o.kind = 'launch'
-          AND o.status IN ('sending','confirmed') AND o.attempted_at > now() - interval '5 minutes'
+          AND o.status IN ('sending','uncertain','confirmed') AND o.attempted_at > now() - interval '5 minutes'
         ORDER BY o.created_at DESC LIMIT 1
       ) END
   END, 'epoch'::timestamptz)::timestamptz AS access_until
