@@ -390,3 +390,36 @@ func TestRejectedUploadDoesNotWaitForBody(t *testing.T) {
 		t.Fatal(res.StatusCode)
 	}
 }
+
+type hintRecorder struct {
+	*httptest.ResponseRecorder
+	deadline     time.Time
+	hintDeadline time.Time
+	cookie       string
+}
+
+func (w *hintRecorder) SetWriteDeadline(d time.Time) error { w.deadline = d; return nil }
+func (w *hintRecorder) WriteHeader(code int) {
+	if code == http.StatusEarlyHints {
+		w.hintDeadline = w.deadline
+		w.cookie = w.Header().Get("Set-Cookie")
+		return
+	}
+	w.ResponseRecorder.WriteHeader(code)
+}
+func TestEarlyHintsUseForwardingDeadline(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Set-Cookie", "private=1")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	h, q, tokens := fixture(t, upstream.URL)
+	r := httptest.NewRequest("GET", "/early", nil)
+	r.Header.Set("X-Test-Key", tokens["header"])
+	w := &hintRecorder{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(w, r)
+	if !w.hintDeadline.Equal(q.row.AccessUntil) || w.cookie != "" || w.Code != 200 {
+		t.Fatalf("invalid early hints: deadline=%v, status=%d", w.hintDeadline, w.Code)
+	}
+}

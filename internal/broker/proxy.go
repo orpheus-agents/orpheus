@@ -61,10 +61,26 @@ func failure(ctx context.Context, err error, deadline time.Time) (string, int) {
 	return "transport_error", 502
 }
 
+// ReverseProxy relays 1xx responses before ModifyResponse. Apply the same
+// origin policy to interim and final headers.
+type responseWriter struct{ http.ResponseWriter }
+
+func (w responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w responseWriter) WriteHeader(status int) {
+	h := w.Header()
+	h.Del("Set-Cookie")
+	h.Set("Cache-Control", "no-store")
+	h.Del("CDN-Cache-Control")
+	h.Del("Surrogate-Control")
+	w.ResponseWriter.WriteHeader(status)
+}
+
 func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s config.Service, values map[string]string, until time.Time) {
 	ctx, cancel := context.WithDeadline(r.Context(), until)
 	defer cancel()
 	control := http.NewResponseController(w)
+	// Include 100 Continue and 103 Early Hints in the forwarding deadline.
+	_ = control.SetWriteDeadline(until)
 	if r.ContentLength != 0 {
 		_ = control.SetReadDeadline(until)
 	}
@@ -76,11 +92,6 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 			if resp.StatusCode == http.StatusSwitchingProtocols {
 				return errors.New("protocol switch not supported")
 			}
-			resp.Header.Del("Set-Cookie")
-			resp.Header.Set("Cache-Control", "no-store")
-			resp.Header.Del("CDN-Cache-Control")
-			resp.Header.Del("Surrogate-Control")
-			_ = control.SetWriteDeadline(until)
 			e.HttpStatus = new(int16(resp.StatusCode))
 			e.Outcome = "upstream"
 			return nil
@@ -101,7 +112,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 			panic(v)
 		}
 	}()
-	proxy.ServeHTTP(w, r.WithContext(ctx))
+	proxy.ServeHTTP(responseWriter{w}, r.WithContext(ctx))
 	// Deliver small buffered responses within the access window, before the
 	// history insert. ReverseProxy already flushes streaming responses.
 	if e.Outcome == "upstream" {

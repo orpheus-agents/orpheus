@@ -14,7 +14,10 @@ one service. The broker supplies the upstream credential when forwarding.
 3. Generate a separate signing key per installation with
    `openssl rand -base64 32 | tr '+/' '-_'`. Keep the padding. Provide
    `BROKER_SIGNING_KEY` only to the worker and broker. Changing this key
-   invalidates tokens held by running processes.
+   invalidates tokens held by running processes. For Compose, inject
+   `BROKER_SIGNING_KEY` from outside the checkout into those two services
+   only. The development API also reads the shared `.env` and mounts the
+   checkout. Keep the key out of both.
 4. Set `BROKER_PUBLIC_URL=https://broker.example.com` on the worker.
    Route the entire origin to the broker on port 8000. Preserve escaped
    paths and queries. Disable raw request logging and bypass all caches
@@ -78,10 +81,11 @@ All services share the broker origin. The broker drops request `Cookie` and
 response `Set-Cookie` headers to prevent a shared cookie jar from passing a
 session between services. Use direct delivery for cookie-based clients.
 
-The current access deadline covers uploads and responses, including the final
+The current access deadline covers uploads, informational responses and the final
 flush, terminating chunk and trailers. The broker writes history asynchronously
 so a slow database cannot delay HTTP message completion. A timeout
-before headers returns 504. After headers the broker interrupts the stream
+before final headers returns 504. The broker allows one second to send its
+own error response. After headers the broker interrupts the stream
 and records the status already sent along with the transfer error.
 
 On shutdown the readiness probe fails immediately. After seven seconds the
