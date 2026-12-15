@@ -27,6 +27,7 @@ func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool
 		return err
 	}
 	h := broker.New(p, key, db.New(pool))
+	defer h.Wait()
 	var ready atomic.Bool
 	public := brokerServer(publicAddr, h, 7*time.Second)
 	system := &http.Server{Addr: systemAddr, Handler: httpserver.SystemMux(&ready, h.Metrics()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 12}

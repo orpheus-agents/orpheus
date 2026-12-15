@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,7 @@ type Queries interface {
 }
 
 type Handler struct {
+	writes     sync.WaitGroup
 	deployment config.Deployment
 	key        *token.Key
 	queries    Queries

@@ -73,7 +73,8 @@ func TestBrokerDrainsHistory(t *testing.T) {
 	deployment := config.Deployment{ServiceCodeByID: map[uuid.UUID]string{id: "demo"}, Services: map[string]config.Service{
 		"demo": {ID: id, Endpoint: upstream.URL, Delivery: "broker", Broker: &config.BrokerConfig{Auth: "bearer"}, Credentials: map[string]config.DirectCredential{"key": {Env: "UPSTREAM_TOKEN"}}},
 	}}
-	server := brokerServer("127.0.0.1:0", broker.New(deployment, key, history), 20*time.Millisecond)
+	handler := broker.New(deployment, key, history)
+	server := brokerServer("127.0.0.1:0", handler, 20*time.Millisecond)
 	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", server.Addr)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +100,7 @@ func TestBrokerDrainsHistory(t *testing.T) {
 	if err := server.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
+	handler.Wait()
 	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
 		t.Fatal(err)
 	}

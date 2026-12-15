@@ -79,14 +79,23 @@ func (h *Handler) finish(ctx context.Context, e *event) {
 			path, _, _ := strings.Cut(*e.RequestTarget, "?")
 			logger = logger.With("path", path)
 		}
-		write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		id, err := h.queries.RecordBrokerRequest(write, e.RecordBrokerRequestParams)
-		if err != nil {
-			logger.ErrorContext(ctx, "Failed to record broker request")
-		} else {
-			logger = logger.With("broker_request_id", id)
-		}
+		// HTTP/1 writes the terminating chunk and trailers only after ServeHTTP
+		// returns. Keep that path independent of database latency.
+		row := e.RecordBrokerRequestParams
+		h.writes.Go(func() {
+			write, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			id, err := h.queries.RecordBrokerRequest(write, row)
+			if err != nil {
+				logger.ErrorContext(write, "Failed to record broker request")
+				return
+			}
+			logger.InfoContext(write, "Broker request", "broker_request_id", id)
+		})
+		return
 	}
 	logger.InfoContext(ctx, "Broker request")
 }
+
+// Wait for pending writes after the HTTP server has drained its handlers.
+func (h *Handler) Wait() { h.writes.Wait() }

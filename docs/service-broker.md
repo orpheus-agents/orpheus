@@ -79,11 +79,12 @@ response `Set-Cookie` headers to prevent a shared cookie jar from passing a
 session between services. Use direct delivery for cookie-based clients.
 
 The current access deadline covers uploads and responses, including the final
-flush of a buffered reply. The broker writes history after flushing. A timeout
+flush, terminating chunk and trailers. The broker writes history asynchronously
+so a slow database cannot delay HTTP message completion. A timeout
 before headers returns 504. After headers the broker interrupts the stream
 and records the status already sent along with the transfer error.
 
 On shutdown the readiness probe fails immediately. After seven seconds the
-broker cancels remaining streams so their history writes can finish within
-the ten-second shutdown window. An interrupted transfer is recorded as a
+broker cancels remaining streams. It drains pending history writes before
+closing the database pool within the ten-second shutdown window. An interrupted transfer is recorded as a
 transport error.

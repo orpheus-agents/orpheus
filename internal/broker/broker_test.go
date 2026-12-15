@@ -72,6 +72,7 @@ func fixture(t *testing.T, endpoint string) (*Handler, *accessStore, map[string]
 	q := &accessStore{row: db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute)}, history: make(chan db.RecordBrokerRequestParams, 10)}
 	h := New(p, key, q)
 	t.Cleanup(h.transport.CloseIdleConnections)
+	t.Cleanup(h.Wait)
 	return h, q, tokens
 }
 
@@ -179,6 +180,7 @@ func TestDenied(t *testing.T) {
 	check(503, valid, nil)
 	q.row.AccessUntil = time.Now()
 	check(403, valid, nil)
+	h.Wait()
 	if len(q.history) != 5 {
 		t.Fatal("missing audit record")
 	}
@@ -319,32 +321,48 @@ func TestSharedOriginDoesNotForwardCookies(t *testing.T) {
 }
 
 func TestFlushBeforeHistory(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Length", "2")
-		_, _ = io.WriteString(w, "ok")
-	}))
-	defer upstream.Close()
-	h, q, tokens := fixture(t, upstream.URL)
-	hold := make(chan struct{})
-	q.hold = hold
-	server := httptest.NewServer(h)
-	defer server.Close()
-	defer close(hold)
-	req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Test-Key", tokens["header"])
-	client := server.Client()
-	client.Timeout = 2 * time.Second
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	data, err := io.ReadAll(res.Body)
-	if err != nil || string(data) != "ok" {
-		t.Fatal(string(data), err)
+	for _, mode := range []string{"fixed", "chunked"} {
+		t.Run(mode, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if mode == "fixed" {
+					w.Header().Set("Content-Length", "2")
+				} else {
+					w.Header().Set("Trailer", "X-Complete")
+					_ = http.NewResponseController(w).Flush()
+				}
+				_, _ = io.WriteString(w, "ok")
+				if mode == "chunked" {
+					w.Header().Set("X-Complete", "yes")
+				}
+			}))
+			defer upstream.Close()
+			h, q, tokens := fixture(t, upstream.URL)
+			hold := make(chan struct{})
+			q.hold = hold
+			server := httptest.NewServer(h)
+			defer server.Close()
+			defer close(hold)
+			req, err := http.NewRequestWithContext(t.Context(), "GET", server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Test-Key", tokens["header"])
+			client := server.Client()
+			client.Timeout = 2 * time.Second
+			q.row.AccessUntil = time.Now().Add(time.Second)
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			data, err := io.ReadAll(res.Body)
+			if err != nil || string(data) != "ok" {
+				t.Fatal(string(data), err)
+			}
+			if mode == "chunked" && (res.Proto != "HTTP/1.1" || res.Trailer.Get("X-Complete") != "yes") {
+				t.Fatal("missing terminating chunk or trailer")
+			}
+		})
 	}
 }
 
