@@ -27,6 +27,8 @@ one service. The broker supplies the upstream credential when forwarding.
    preserve response trailers. Test early replies during an unfinished upload
    both directly and through the HTTPS ingress.
    Keep port 9100 private for `/ready`, `/health` and Prometheus `/metrics`.
+   Scrape each broker instance separately for request counts, latency,
+   Go runtime metrics and process metrics.
    Both listeners accept the same host and port settings as `serve`.
    They close idle connections after 90 seconds. Configure your proxy to retire
    idle upstream connections sooner, for example after 60 seconds.

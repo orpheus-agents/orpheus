@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -170,8 +171,18 @@ func TestProxy(t *testing.T) {
 	}
 	metrics := httptest.NewRecorder()
 	h.Metrics().ServeHTTP(metrics, httptest.NewRequest("GET", "/metrics", nil))
-	if !strings.Contains(metrics.Body.String(), "orpheus_broker_request_duration_seconds_count") || strings.Contains(metrics.Body.String(), "/v1") {
-		t.Fatal("metrics")
+	bodyText := metrics.Body.String()
+	if metrics.Code != http.StatusOK || strings.Contains(bodyText, "/v1") {
+		t.Fatalf("unexpected metrics response (status %d)", metrics.Code)
+	}
+	names := []string{"orpheus_broker_requests_total", "orpheus_broker_request_duration_seconds_count", "go_goroutines"}
+	if runtime.GOOS == "linux" {
+		names = append(names, "process_cpu_seconds_total")
+	}
+	for _, name := range names {
+		if !strings.Contains(bodyText, "\n"+name) {
+			t.Errorf("missing metric %s", name)
+		}
 	}
 }
 
