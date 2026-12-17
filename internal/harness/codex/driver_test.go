@@ -221,23 +221,27 @@ func TestEmptyInterruptionAtStartup(t *testing.T) {
 					{ID: "new", Status: "interrupted"},
 				}}
 				d, _, reads := fixtureDriver(t, &thread)
-				check := func(want session.Status) {
+				check := func(want session.Status) harness.Turn {
 					t.Helper()
 					s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
 					if err != nil || len(s.Turns) != 2 || s.Turns[0].Status != session.Cancelled || s.Turns[1].Status != want {
 						t.Fatalf("want old cancelled and new %s, got %+v, %v", want, s.Turns, err)
 					}
 					d.Committed()
+					return s.Turns[1]
 				}
 				check(session.Running)
 				d.rpc.receive(t.Context(), []byte(`{"method":"turn/started","params":{"turn":{"id":"new","status":"inProgress"}}}`))
+				d.rpc.receive(t.Context(), []byte(`{"method":"item/started","params":{"turnId":"new","item":{"id":"msg","type":"userMessage","content":[{"type":"text","text":"hello"}]}}}`))
 				check(session.Running)
 				if *reads != 1 {
 					t.Fatal("reread too early")
 				}
 				time.Sleep(500 * time.Millisecond)
 				d.rpc.markDirty()
-				check(session.Running)
+				if got := check(session.Running); len(got.Items) != 1 || got.Items[0].Text != "hello" {
+					t.Fatalf("cached user message lost: %+v", got)
+				}
 				thread.Turns[1].Status = next
 				time.Sleep(500 * time.Millisecond)
 				if !d.HasUpdates() {

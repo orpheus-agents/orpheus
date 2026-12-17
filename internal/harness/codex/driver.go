@@ -298,9 +298,7 @@ func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offs
 	return snapshot, err
 }
 
-func (d *Driver) acceptRead(thread *Thread, requestedAt time.Time, notifications []notification) []notification {
-	previous := d.thread
-	d.thread = thread
+func (d *Driver) reconcileInterruption(thread *Thread, requestedAt time.Time, notifications []notification) []notification {
 	now := time.Now()
 	confirmAt := d.readAt
 	d.readAt = now.Add(30 * time.Second)
@@ -315,8 +313,8 @@ func (d *Driver) acceptRead(thread *Thread, requestedAt time.Time, notifications
 	if last.Status != "interrupted" || last.CompletedAt != nil || len(last.Items) != 0 {
 		return notifications
 	}
-	if previous != nil {
-		for _, turn := range previous.Turns {
+	if d.thread != nil {
+		for _, turn := range d.thread.Turns {
 			if turn.ID == last.ID && terminalTurn(turn.Status) {
 				last.Status, last.Error = turn.Status, turn.Error
 				return notifications
@@ -385,6 +383,8 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 			return harness.Snapshot{}, err
 		}
+		// Only items in the RPC response can disambiguate a startup interruption.
+		notifications = d.reconcileInterruption(&out.Thread, requestedAt, notifications)
 		// A completion read may omit a tool whose start we already observed.
 		// Retain its identity so an interrupted tool is reported as unknown.
 		if d.thread != nil {
@@ -403,7 +403,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				}
 			}
 		}
-		notifications = d.acceptRead(&out.Thread, requestedAt, notifications)
+		d.thread = &out.Thread
 	}
 	if d.thread.Path != nil {
 		path = d.thread.Path
