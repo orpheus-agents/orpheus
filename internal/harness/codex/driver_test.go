@@ -358,6 +358,45 @@ func TestInterruptionDuringJournalRead(t *testing.T) {
 	}
 }
 
+func TestInterruptionAfterJournalReconnect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+	d, box, _ := fixtureDriver(t, &thread)
+	box.run = func(context.Context, string) ([]byte, error) { return []byte(`{"exhausted":true}`), nil }
+	if s, err := d.Snapshot(t.Context(), thread.ID, nil, 0); err != nil || s.Turns[0].Status != session.Running {
+		t.Fatal(s, err)
+	}
+	d.Committed()
+	d.readAt, d.confirmAt = time.Time{}, time.Time{}
+	box.run = func(context.Context, string) ([]byte, error) {
+		d.rpc.receive(t.Context(), []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}`))
+		return nil, os.ErrInvalid
+	}
+	if _, err := d.Snapshot(t.Context(), thread.ID, nil, 0); err == nil {
+		t.Fatal("expected journal failure")
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const rollout = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"type":"AgentMessage","id":"answer","content":[{"text":"done"}]}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}
+`
+	if err := os.WriteFile(path, []byte(rollout), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, _, _ := fixtureDriver(t, &thread)
+	if s, err := fresh.Snapshot(t.Context(), thread.ID, nil, 0); err != nil || s.Turns[0].Status != session.Running {
+		t.Fatal(s, err)
+	}
+	fresh.Committed()
+	fresh.readAt, fresh.confirmAt = time.Time{}, time.Time{}
+	s, err := fresh.Snapshot(t.Context(), thread.ID, nil, 0)
+	if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != session.Completed || len(s.Turns[0].Items) != 1 || s.Turns[0].Items[0].Text != "done" {
+		t.Fatalf("lost committed completion on reconnect: %+v, %v", s.Turns, err)
+	}
+}
+
 func TestConfirmedEmptyInterruption(t *testing.T) {
 	for _, source := range []string{"completedAt", "turn/completed"} {
 		t.Run(source, func(t *testing.T) {

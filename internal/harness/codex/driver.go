@@ -299,6 +299,38 @@ func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offs
 	return snapshot, err
 }
 
+func emptyInterruption(t NativeTurn) bool {
+	return t.Status == "interrupted" && t.CompletedAt == nil && len(t.Items) == 0
+}
+
+// A reconnect loses the previous driver's notifications. Consult the rollout
+// only when a second ambiguous read could otherwise cancel the run.
+func (d *Driver) recoverInterruption(ctx context.Context, path string, thread *Thread, requestedAt time.Time) error {
+	if d.interruptID == "" || requestedAt.Before(d.confirmAt) || len(thread.Turns) == 0 {
+		return nil
+	}
+	last := &thread.Turns[len(thread.Turns)-1]
+	if last.ID != d.interruptID || !emptyInterruption(*last) {
+		return nil
+	}
+	var history offlineHistory
+	if err := readNative(ctx, d.rpc.sandbox, "offline", path, 0, d.limit, &history); err != nil {
+		return err
+	}
+	for _, turn := range history.Turns {
+		if turn.ID == last.ID && terminalTurn(turn.Status) {
+			*last = turn
+			for _, item := range turn.Items {
+				if output, ok := history.Outputs[item.ID]; ok {
+					d.outputs[item.ID] = output
+				}
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func (d *Driver) reconcileInterruption(thread *Thread, notifications []notification) []notification {
 	now := time.Now()
 	d.readAt = now.Add(30 * time.Second)
@@ -310,7 +342,7 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 	last := &thread.Turns[len(thread.Turns)-1]
 	// Between turn/start and turn/started, thread/read can report an empty
 	// interrupted turn. Recheck it once unless turn/completed settles it first.
-	if last.Status != "interrupted" || last.CompletedAt != nil || len(last.Items) != 0 {
+	if !emptyInterruption(*last) {
 		return notifications
 	}
 	if d.thread != nil {
@@ -446,6 +478,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	if path != nil {
 		readItems := full || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "item/completed" || n.Method == "turn/completed" })
 		offset, journalErr = d.readJournal(ctx, *path, offset, readItems)
+		if full && journalErr == nil {
+			journalErr = d.recoverInterruption(ctx, *path, &out.Thread, requestedAt)
+		}
 	}
 	if full {
 		// Collect lifecycle events through the journal read. Classify the raw
