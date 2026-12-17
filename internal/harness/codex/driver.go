@@ -298,42 +298,54 @@ func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offs
 	return snapshot, err
 }
 
-func (d *Driver) acceptRead(thread *Thread) {
+func (d *Driver) acceptRead(thread *Thread, requestedAt time.Time, notifications []notification) []notification {
 	previous := d.thread
 	d.thread = thread
 	now := time.Now()
 	confirmAt := d.readAt
 	d.readAt = now.Add(30 * time.Second)
+	pending := d.interruptID
+	d.interruptID = ""
 	if len(thread.Turns) == 0 {
-		return
+		return notifications
 	}
 	last := &thread.Turns[len(thread.Turns)-1]
 	// Between turn/start and turn/started, thread/read can report an empty
 	// interrupted turn. Recheck it once unless turn/completed settles it first.
 	if last.Status != "interrupted" || last.CompletedAt != nil || len(last.Items) != 0 {
-		d.interruptID = ""
-		return
+		return notifications
 	}
 	if previous != nil {
 		for _, turn := range previous.Turns {
 			if turn.ID == last.ID && terminalTurn(turn.Status) {
 				last.Status, last.Error = turn.Status, turn.Error
-				return
+				return notifications
 			}
 		}
 	}
-	if d.interruptID != last.ID {
-		d.interruptID = last.ID
+	// A lifecycle event can arrive while thread/read is in flight.
+	more, missed := d.drain()
+	notifications = append(notifications, more...)
+	if missed {
+		d.rpc.markDirty()
+	}
+	if pending != last.ID || missed || slices.ContainsFunc(notifications, func(n notification) bool {
+		var p struct {
+			Turn NativeTurn `json:"turn"`
+		}
+		return n.Method == "turn/started" && json.Unmarshal(n.Params, &p) == nil && p.Turn.ID == last.ID
+	}) {
 		confirmAt = now.Add(time.Second)
 	}
-	if now.Before(confirmAt) {
+	if requestedAt.Before(confirmAt) {
 		last.Status = "inProgress"
+		d.interruptID = last.ID
 		d.readAt = confirmAt
 	}
+	return notifications
 }
 
-func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
-	startOffset := offset
+func (d *Driver) drain() ([]notification, bool) {
 	notifications, dirty := d.rpc.drain()
 	for _, n := range notifications {
 		if n.Method == "thread/tokenUsage/updated" {
@@ -342,6 +354,12 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 		}
 	}
+	return notifications, dirty
+}
+
+func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
+	startOffset := offset
+	notifications, dirty := d.drain()
 	select {
 	case <-d.rpc.done:
 		return harness.Snapshot{}, harness.ErrUncertain
@@ -355,6 +373,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 		var out struct {
 			Thread Thread `json:"thread"`
 		}
+		requestedAt := time.Now()
 		if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
 			d.rpc.markDirty()
 			if errors.Is(err, errResponseTooLarge) {
@@ -384,7 +403,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				}
 			}
 		}
-		d.acceptRead(&out.Thread)
+		notifications = d.acceptRead(&out.Thread, requestedAt, notifications)
 	}
 	if d.thread.Path != nil {
 		path = d.thread.Path

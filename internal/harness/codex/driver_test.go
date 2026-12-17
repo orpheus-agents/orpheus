@@ -252,6 +252,63 @@ func TestEmptyInterruptionAtStartup(t *testing.T) {
 	}
 }
 
+func TestInterruptionConfirmationTiming(t *testing.T) {
+	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+				d, box, _ := fixtureDriver(t, &thread)
+				check := func(want session.Status) {
+					t.Helper()
+					s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
+					if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != want {
+						t.Fatalf("want %s, got %+v, %v", want, s.Turns, err)
+					}
+					d.Committed()
+				}
+				check(session.Running)
+				start := []byte(`{"method":"turn/started","params":{"turn":{"id":"turn","status":"inProgress"}}}`)
+				write := box.stream.write
+				box.stream.write = func(raw []byte) {
+					switch scenario {
+					case "slow early read":
+						time.Sleep(600 * time.Millisecond)
+					case "start during read":
+						d.rpc.receive(t.Context(), start)
+					case "completion during read":
+						d.rpc.receive(t.Context(), []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}`))
+					}
+					write(raw)
+				}
+				if scenario == "slow early read" {
+					d.rpc.timeout = time.Second
+					time.Sleep(500 * time.Millisecond)
+					d.rpc.markDirty()
+				} else {
+					time.Sleep(time.Second)
+				}
+				if scenario == "start before read" {
+					d.rpc.receive(t.Context(), start)
+				}
+				if scenario == "completion during read" {
+					check(session.Completed)
+					return
+				}
+				check(session.Running)
+				box.stream.write = write
+				if scenario != "slow early read" {
+					time.Sleep(time.Second)
+				}
+				if !d.HasUpdates() {
+					t.Fatal("confirmation read lost")
+				}
+				thread.Turns[0].Status = "completed"
+				check(session.Completed)
+			})
+		})
+	}
+}
+
 func TestConfirmedEmptyInterruption(t *testing.T) {
 	for _, source := range []string{"completedAt", "turn/completed"} {
 		t.Run(source, func(t *testing.T) {
