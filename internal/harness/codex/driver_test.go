@@ -424,15 +424,22 @@ func TestInterruptionWithFreshRolloutStart(t *testing.T) {
 	}
 	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
 	d, _, _ := fixtureDriver(t, &thread)
-	for i, want := range []session.Status{session.Running, session.Running, session.Running, session.Cancelled} {
-		if i == 1 || i == 2 {
-			records := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
-			if i == 2 {
-				records += `{"type":"compacted","payload":{"message":"summary"}}` + "\n"
-			}
+	records := ""
+	for i, record := range []string{
+		"",
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}`,
+		`{"type":"compacted","payload":{"message":"summary"}}`,
+		`{"type":"token_usage_record","payload":{"turn_id":"turn"}}`,
+		"",
+	} {
+		want := session.Running
+		if record != "" {
+			records += record + "\n"
 			if err := os.WriteFile(path, []byte(records), 0600); err != nil {
 				t.Fatal(err)
 			}
+		} else if i > 0 {
+			want = session.Cancelled
 		}
 		d.readAt, d.confirmAt = time.Time{}, time.Time{}
 		s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
@@ -441,6 +448,30 @@ func TestInterruptionWithFreshRolloutStart(t *testing.T) {
 		}
 		d.Committed()
 	}
+}
+
+func TestInterruptionStreamDuringFirstRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+		d, box, reads := fixtureDriver(t, &thread)
+		d.divergenceReads = 2
+		d.journalIDs["missing"] = true
+		box.run = func(_ context.Context, cmd string) ([]byte, error) {
+			if strings.Contains(cmd, "\noffline()\n") {
+				time.Sleep(1100 * time.Millisecond)
+				d.rpc.receive(t.Context(), []byte(`{"method":"item/agentMessage/delta","params":{"turnId":"turn","delta":"x"}}`))
+				return []byte(`{"turns":[{"id":"old","status":"completed","items":[{"type":"userMessage","id":"missing"}]}]}`), nil
+			}
+			return []byte(`{"exhausted":true}`), nil
+		}
+		for range 2 {
+			s, err := d.Snapshot(t.Context(), thread.ID, new("/rollout.jsonl"), 0)
+			if err != nil || len(s.Turns) == 0 || s.Turns[0].Status != session.Running || *reads != 1 {
+				t.Fatal(s, err, *reads)
+			}
+			d.Committed()
+		}
+	})
 }
 
 func TestInterruptionWithQueuedCompletionSkipsOfflineScan(t *testing.T) {

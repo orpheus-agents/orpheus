@@ -357,7 +357,9 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 		d.rpc.markDirty()
 	}
 	if pending != last.ID || missed {
-		d.confirmAt = now.Add(time.Second)
+		// Watch before starting the timer: history repair below may be slow.
+		d.rpc.watchInterruption(last.ID)
+		d.confirmAt = time.Now().Add(time.Second)
 	}
 	last.Status = "inProgress"
 	d.readAt = d.confirmAt

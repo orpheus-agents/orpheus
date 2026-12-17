@@ -315,26 +315,30 @@ class Compactions:
 
 def lifecycle(record, offset, current, previous):
     kind = record.get("type")
-    if kind not in ("event_msg", "compacted", "response_item", "turn_context"):
-        return None
     payload = record.get("payload", {})
-    owner = payload.get("turn_id") or current
-    if kind != "event_msg" or payload.get("type") in (
-        "item_started",
-        "item_completed",
-        "token_count",
-    ):
-        if previous and (previous["id"] != owner or previous["status"] != "inProgress"):
-            return None
-        return {"id": owner, "status": "inProgress", "offset": offset}
+    if not isinstance(payload, dict):
+        return None
+    explicit = payload.get("turn_id")
+    owner = explicit or current
+    event = payload.get("type") if kind == "event_msg" else None
     status = {
         "task_started": "inProgress",
         "task_complete": "completed",
         "turn_aborted": "interrupted",
         "error": "failed",
-    }.get(payload.get("type"))
+    }.get(event)
     if not status:
-        return None
+        # A committed record with an explicit turn ID, including provider
+        # usage, is activity even when its live notification is missing.
+        if (
+            not explicit
+            and kind not in ("compacted", "response_item", "turn_context")
+            and event not in ("item_started", "item_completed", "token_count")
+        ):
+            return None
+        if previous and (previous["id"] != owner or previous["status"] != "inProgress"):
+            return None
+        return {"id": owner, "status": "inProgress", "offset": offset}
     turn = {"id": owner, "status": status, "offset": offset}
     if status == "completed" and payload.get("error") is not None:
         turn["status"] = "failed"
