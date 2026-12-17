@@ -1138,6 +1138,24 @@ func (e ListRunsParamsOrder) Valid() bool {
 	}
 }
 
+// Defines values for ListBrokerRequestsParamsOrder.
+const (
+	ListBrokerRequestsParamsOrderAsc  ListBrokerRequestsParamsOrder = "asc"
+	ListBrokerRequestsParamsOrderDesc ListBrokerRequestsParamsOrder = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListBrokerRequestsParamsOrder enum.
+func (e ListBrokerRequestsParamsOrder) Valid() bool {
+	switch e {
+	case ListBrokerRequestsParamsOrderAsc:
+		return true
+	case ListBrokerRequestsParamsOrderDesc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Accepted defines model for Accepted.
 type Accepted struct {
 	// MessageID ID of the last accepted message in the ordered batch.
@@ -2277,11 +2295,17 @@ type CreateRunParams struct {
 
 // ListBrokerRequestsParams defines parameters for ListBrokerRequests.
 type ListBrokerRequestsParams struct {
-	Limit      *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	Cursor     *string             `form:"cursor,omitempty" json:"cursor,omitempty"`
-	ServiceID  *openapi_types.UUID `form:"service_id,omitempty" json:"service_id,omitempty"`
-	ErrorsOnly *bool               `form:"errors_only,omitempty" json:"errors_only,omitempty"`
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Order Order by request ID. Keep the order and filters unchanged when passing a cursor.
+	Order      *ListBrokerRequestsParamsOrder `form:"order,omitempty" json:"order,omitempty"`
+	Cursor     *string                        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	ServiceID  *openapi_types.UUID            `form:"service_id,omitempty" json:"service_id,omitempty"`
+	ErrorsOnly *bool                          `form:"errors_only,omitempty" json:"errors_only,omitempty"`
 }
+
+// ListBrokerRequestsParamsOrder defines parameters for ListBrokerRequests.
+type ListBrokerRequestsParamsOrder string
 
 // SendMessageParams defines parameters for SendMessage.
 type SendMessageParams struct {
@@ -3250,6 +3274,10 @@ type ClientInterface interface {
 
 	// ListBrokerRequests List broker requests for a run
 	//
+	// List broker requests for a run in request ID order. A cursor continues
+	// from the last returned ID. Concurrent writes can commit out of order.
+	// Refresh loaded pages from the beginning to include late entries.
+	//
 	// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
 	ListBrokerRequests(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -3943,6 +3971,10 @@ func (c *Client) GetRun(ctx context.Context, sid openapi_types.UUID, rid openapi
 }
 
 // ListBrokerRequests List broker requests for a run
+//
+// List broker requests for a run in request ID order. A cursor continues
+// from the last returned ID. Concurrent writes can commit out of order.
+// Refresh loaded pages from the beginning to include late entries.
 //
 // Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
 func (c *Client) ListBrokerRequests(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -6050,6 +6082,18 @@ func NewListBrokerRequestsRequest(server string, sid openapi_types.UUID, rid ope
 
 		}
 
+		if params.Order != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "order", *params.Order, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if params.Cursor != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
@@ -6915,6 +6959,10 @@ type ClientWithResponsesInterface interface {
 	GetRunWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetRunHTTPResponse, error)
 
 	// ListBrokerRequestsWithResponse List broker requests for a run
+	//
+	// List broker requests for a run in request ID order. A cursor continues
+	// from the last returned ID. Concurrent writes can commit out of order.
+	// Refresh loaded pages from the beginning to include late entries.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -10130,6 +10178,10 @@ func (c *ClientWithResponses) GetRunWithResponse(ctx context.Context, sid openap
 }
 
 // ListBrokerRequestsWithResponse List broker requests for a run
+//
+// List broker requests for a run in request ID order. A cursor continues
+// from the last returned ID. Concurrent writes can commit out of order.
+// Refresh loaded pages from the beginning to include late entries.
 //
 // Returns a wrapper object for the known response body format(s).
 //

@@ -3830,7 +3830,10 @@ paths:
             summary: Read Run
     /api/v1/sessions/{sid}/runs/{rid}/broker-requests:
         get:
-            description: List broker requests for a run
+            description: |
+                List broker requests for a run in request ID order. A cursor continues
+                from the last returned ID. Concurrent writes can commit out of order.
+                Refresh loaded pages from the beginning to include late entries.
             operationId: list_broker_requests
             parameters:
                 - in: path
@@ -3850,6 +3853,10 @@ paths:
                 - in: query
                   name: limit
                   schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+                - in: query
+                  name: order
+                  description: Order by request ID. Keep the order and filters unchanged when passing a cursor.
+                  schema: {type: string, enum: [asc, desc], default: desc}
                 - in: query
                   name: cursor
                   schema: {type: string}
