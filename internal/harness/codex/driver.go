@@ -414,7 +414,9 @@ func (d *Driver) readJournal(ctx context.Context, path string, offset int64, rea
 				if batch.Turn.ID == "" {
 					batch.Turn.ID = d.journalTurn.ID
 				}
-				d.journalTurn = *batch.Turn
+				if batch.Turn.ID != d.journalTurn.ID || !terminalTurn(d.journalTurn.Status) || terminalTurn(batch.Turn.Status) {
+					d.journalTurn = *batch.Turn
+				}
 			}
 			for _, item := range batch.Items {
 				switch item.Type {

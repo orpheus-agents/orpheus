@@ -430,26 +430,37 @@ func TestInterruptionWithQueuedCompletionSkipsOfflineScan(t *testing.T) {
 }
 
 func TestInterruptionDuringMissingItemRecovery(t *testing.T) {
-	for _, want := range []session.Status{session.Running, session.Completed, session.Failed} {
-		t.Run(string(want), func(t *testing.T) {
+	for _, scenario := range []string{"start", "completed", "failed", "incremental item", "recovered item"} {
+		t.Run(scenario, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "rollout.jsonl")
 			const old = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"old"}}
 {"type":"event_msg","payload":{"type":"item_completed","turn_id":"old","item":{"type":"AgentMessage","id":"msg","content":[{"text":"old"}]}}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}
 `
-			if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+			const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}}` + "\n"
+			const item = `{"type":"event_msg","payload":{"type":"item_completed","turn_id":"new","item":{"type":"AgentMessage","id":"progress","content":[{"text":"working"}]}}}` + "\n"
+			initial := old
+			if strings.HasSuffix(scenario, "item") {
+				initial += start
+			}
+			if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
 				t.Fatal(err)
 			}
 			thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "old", Status: "completed"}, {ID: "new", Status: "interrupted"}}}
 			d, box, _ := fixtureDriver(t, &thread)
+			want := session.Running
 			box.run = func(ctx context.Context, cmd string) ([]byte, error) {
 				if strings.Contains(cmd, "\noffline()\n") {
-					next := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}}` + "\n"
-					switch want {
-					case session.Completed:
+					next := start
+					switch scenario {
+					case "completed":
+						want = session.Completed
 						next += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"new"}}` + "\n"
-					case session.Failed:
+					case "failed":
+						want = session.Failed
 						next += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"new","error":{"message":"failed request"}}}` + "\n"
+					case "incremental item", "recovered item":
+						next += item
 					}
 					if err := os.WriteFile(path, []byte(old+next), 0600); err != nil {
 						t.Fatal(err)
@@ -458,6 +469,11 @@ func TestInterruptionDuringMissingItemRecovery(t *testing.T) {
 				return exec.CommandContext(ctx, "sh", "-c", cmd).Output()
 			}
 			for i := range 3 {
+				if i == 2 && scenario == "incremental item" {
+					if err := os.WriteFile(path, []byte(initial+item), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				d.readAt, d.confirmAt = time.Time{}, time.Time{}
 				s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
 				if err != nil || len(s.Turns) != 2 {

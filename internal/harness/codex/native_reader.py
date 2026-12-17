@@ -313,10 +313,15 @@ class Compactions:
         }
 
 
-def lifecycle(record, offset, current):
+def lifecycle(record, offset, current, previous):
     if record.get("type") != "event_msg":
         return None
     payload = record.get("payload", {})
+    owner = payload.get("turn_id") or current
+    if payload.get("type") in ("item_started", "item_completed"):
+        if previous and (previous["id"] != owner or previous["status"] != "inProgress"):
+            return None
+        return {"id": owner, "status": "inProgress", "offset": offset}
     status = {
         "task_started": "inProgress",
         "task_complete": "completed",
@@ -325,7 +330,7 @@ def lifecycle(record, offset, current):
     }.get(payload.get("type"))
     if not status:
         return None
-    turn = {"id": payload.get("turn_id") or current, "status": status, "offset": offset}
+    turn = {"id": owner, "status": status, "offset": offset}
     if status == "completed" and payload.get("error") is not None:
         turn["status"] = "failed"
         turn["error"] = payload["error"]
@@ -356,7 +361,7 @@ def journal():
                 for earlier_offset, _, earlier in records_before(path, offset):
                     compactions.observe(earlier, earlier_offset)
             marker = compactions.observe(record, offset)
-            turn = lifecycle(record, offset, compactions.turn) or turn
+            turn = lifecycle(record, offset, compactions.turn, turn) or turn
             if marker:
                 items.append(marker)
             if record.get("type") == "event_msg" and p.get("type") in (
@@ -423,7 +428,7 @@ def index():
     turn = None
     for offset, end, record in records_before(path, stop):
         marker = tracker.observe(record, offset)
-        turn = lifecycle(record, offset, tracker.turn) or turn
+        turn = lifecycle(record, offset, tracker.turn, turn) or turn
         if marker:
             compactions.append(marker)
         payload = record.get("payload", {})
@@ -477,7 +482,7 @@ def offline():
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
                 kind = p.get("type")
-                event = lifecycle(record, offset, current)
+                event = lifecycle(record, offset, current, latest)
                 if event:
                     latest = event
                 if kind == "task_started":
