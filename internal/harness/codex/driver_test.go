@@ -280,7 +280,7 @@ func TestInterruptionStartBetweenReads(t *testing.T) {
 }
 
 func TestInterruptionConfirmationTiming(t *testing.T) {
-	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read"} {
+	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read", "item/started", "item/completed", "usage"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
@@ -304,6 +304,10 @@ func TestInterruptionConfirmationTiming(t *testing.T) {
 						d.rpc.receive(t.Context(), start)
 					case "completion during read":
 						d.rpc.receive(t.Context(), []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}`))
+					case "item/started", "item/completed":
+						d.rpc.receive(t.Context(), []byte(`{"method":"`+scenario+`","params":{"turnId":"turn","item":{"id":"tool","type":"commandExecution","command":"pwd"}}}`))
+					case "usage":
+						d.rpc.receive(t.Context(), []byte(`{"method":"thread/tokenUsage/updated","params":{"threadId":"thread","turnId":"turn","tokenUsage":{"total":{"inputTokens":2,"outputTokens":1,"totalTokens":3}}}}`))
 					}
 					write(raw)
 				}

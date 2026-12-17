@@ -304,6 +304,13 @@ func emptyInterruption(t NativeTurn) bool {
 	return t.Status == "interrupted" && t.CompletedAt == nil && len(t.Items) == 0
 }
 
+func (d *Driver) noteActivity(turnID string) {
+	if d.interruptID != "" && d.interruptID == turnID {
+		d.confirmAt = time.Now().Add(time.Second)
+		d.readAt = d.confirmAt
+	}
+}
+
 // A reconnect can lose notifications. Both incremental and recovery reads
 // supply the same lifecycle record. A replayed start must not extend the wait.
 func (d *Driver) applyJournalTurn(turn *NativeTurn, before journalTurn) {
@@ -316,8 +323,7 @@ func (d *Driver) applyJournalTurn(turn *NativeTurn, before journalTurn) {
 		d.interruptID = ""
 		d.readAt = time.Now().Add(30 * time.Second)
 	} else if event.Status == "inProgress" && (before.ID != event.ID || before.Offset != event.Offset) {
-		d.confirmAt = time.Now().Add(time.Second)
-		d.readAt = d.confirmAt
+		d.noteActivity(event.ID)
 	}
 }
 
@@ -344,6 +350,7 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 		}
 	}
 	// A lifecycle event can arrive while thread/read is in flight.
+	d.interruptID = last.ID
 	more, missed := d.drain()
 	notifications = append(notifications, more...)
 	if missed {
@@ -353,7 +360,6 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 		d.confirmAt = now.Add(time.Second)
 	}
 	last.Status = "inProgress"
-	d.interruptID = last.ID
 	d.readAt = d.confirmAt
 	d.applyJournalTurn(last, before)
 	return notifications
@@ -365,6 +371,7 @@ func (d *Driver) drain() ([]notification, bool) {
 		if n.Method == "thread/tokenUsage/updated" {
 			if report, ok := parseUsage(n.Params); ok {
 				d.usage = append(d.usage, report)
+				d.noteActivity(report.TurnID)
 			}
 		}
 	}
@@ -509,14 +516,11 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				d.rpc.markDirty()
 				continue
 			}
-			if d.interruptID != "" && p.Turn.ID == d.interruptID {
-				if n.Method == "turn/started" {
-					d.confirmAt = time.Now().Add(time.Second)
-					d.readAt = d.confirmAt
-				} else if terminalTurn(p.Turn.Status) {
-					d.interruptID = ""
-					d.readAt = time.Now().Add(30 * time.Second)
-				}
+			if n.Method == "turn/started" {
+				d.noteActivity(p.Turn.ID)
+			} else if d.interruptID != "" && p.Turn.ID == d.interruptID && terminalTurn(p.Turn.Status) {
+				d.interruptID = ""
+				d.readAt = time.Now().Add(30 * time.Second)
 			}
 			index := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == p.Turn.ID })
 			if index < 0 {
@@ -545,6 +549,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				d.rpc.markDirty()
 				continue
 			}
+			d.noteActivity(p.TurnID)
 			if n.Method == "item/completed" {
 				d.completed[p.Item.ID] = true
 			}
