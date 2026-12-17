@@ -313,6 +313,24 @@ class Compactions:
         }
 
 
+def lifecycle(record, offset, current):
+    if record.get("type") != "event_msg":
+        return None
+    payload = record["payload"]
+    status = {
+        "task_started": "inProgress",
+        "task_complete": "completed",
+        "turn_aborted": "interrupted",
+        "error": "failed",
+    }.get(payload.get("type"))
+    if not status:
+        return None
+    turn = {"id": payload.get("turn_id") or current, "status": status, "offset": offset}
+    if status == "failed":
+        turn["error"] = payload
+    return turn
+
+
 def journal():
     path, offset, limit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     items = []
@@ -320,6 +338,7 @@ def journal():
     size = 0
     changed = set()
     compactions = Compactions(path)
+    turn = None
     with open(path, "rb") as f:
         f.seek(offset)
         for _ in range(128):
@@ -334,6 +353,7 @@ def journal():
                 for earlier_offset, _, earlier in records_before(path, offset):
                     compactions.observe(earlier, earlier_offset)
             marker = compactions.observe(record, offset)
+            turn = lifecycle(record, offset, compactions.turn) or turn
             if marker:
                 items.append(marker)
             if record.get("type") == "event_msg" and p.get("type") in (
@@ -383,7 +403,11 @@ def journal():
                 break
     if changed:
         items.extend(command_outputs(path, offset, changed, limit).values())
-    print(json.dumps({"offset": offset, "items": items, "exhausted": exhausted}))
+    print(
+        json.dumps(
+            {"offset": offset, "items": items, "exhausted": exhausted, "turn": turn}
+        )
+    )
 
 
 def index():
@@ -393,8 +417,10 @@ def index():
     compactions = []
     tracker = Compactions(path)
     end = 0
+    turn = None
     for offset, end, record in records_before(path, stop):
         marker = tracker.observe(record, offset)
+        turn = lifecycle(record, offset, tracker.turn) or turn
         if marker:
             compactions.append(marker)
         payload = record.get("payload", {})
@@ -421,6 +447,7 @@ def index():
                 "commands": commands,
                 "completed": completed,
                 "compactions": compactions,
+                "turn": turn,
                 "offset": end,
             }
         )

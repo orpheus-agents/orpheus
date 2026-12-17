@@ -358,6 +358,50 @@ func TestInterruptionDuringJournalRead(t *testing.T) {
 	}
 }
 
+func TestInterruptionWithFreshRolloutStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+	d, _, _ := fixtureDriver(t, &thread)
+	for i, want := range []session.Status{session.Running, session.Running, session.Cancelled} {
+		if i == 1 {
+			start := []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn\"}}\n")
+			if err := os.WriteFile(path, start, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d.readAt, d.confirmAt = time.Time{}, time.Time{}
+		s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
+		if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != want {
+			t.Fatalf("read %d: want %s, got %+v, %v", i, want, s.Turns, err)
+		}
+		d.Committed()
+	}
+}
+
+func TestInterruptionWithQueuedCompletionSkipsOfflineScan(t *testing.T) {
+	thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+	d, box, _ := fixtureDriver(t, &thread)
+	if _, err := d.Snapshot(t.Context(), thread.ID, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	d.Committed()
+	d.readAt, d.confirmAt = time.Time{}, time.Time{}
+	d.rpc.receive(t.Context(), []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}`))
+	box.run = func(_ context.Context, cmd string) ([]byte, error) {
+		if strings.Contains(cmd, "\noffline()\n") {
+			t.Fatal("unexpected offline read")
+		}
+		return []byte(`{"exhausted":true}`), nil
+	}
+	s, err := d.Snapshot(t.Context(), thread.ID, new("/rollout.jsonl"), 0)
+	if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != session.Completed {
+		t.Fatal(s, err)
+	}
+}
+
 func TestInterruptionAfterJournalReconnect(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
@@ -386,11 +430,13 @@ func TestInterruptionAfterJournalReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	fresh, _, _ := fixtureDriver(t, &thread)
-	if s, err := fresh.Snapshot(t.Context(), thread.ID, nil, 0); err != nil || s.Turns[0].Status != session.Running {
-		t.Fatal(s, err)
+	// The RPC also omitted the answer. Wait for normal missing-item recovery.
+	for range 2 {
+		if s, err := fresh.Snapshot(t.Context(), thread.ID, nil, 0); err != nil || s.Turns[0].Status != session.Running {
+			t.Fatal(s, err)
+		}
+		fresh.Committed()
 	}
-	fresh.Committed()
-	fresh.readAt, fresh.confirmAt = time.Time{}, time.Time{}
 	s, err := fresh.Snapshot(t.Context(), thread.ID, nil, 0)
 	if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != session.Completed || len(s.Turns[0].Items) != 1 || s.Turns[0].Items[0].Text != "done" {
 		t.Fatalf("lost committed completion on reconnect: %+v, %v", s.Turns, err)

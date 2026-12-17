@@ -42,6 +42,27 @@ class ReaderTests(unittest.TestCase):
     def test_python_310_syntax(self):
         ast.parse(SOURCE, feature_version=(3, 10))
 
+    def test_committed_turn_status_at_batch_boundary(self):
+        start = {
+            "type": "event_msg",
+            "payload": {"type": "task_started", "turn_id": "t"},
+        }
+        first, offset = self.read([start], mode="journal")
+        self.assertEqual(
+            first["turn"], {"id": "t", "status": "inProgress", "offset": 0}
+        )
+        for kind, status in (
+            ("task_complete", "completed"),
+            ("turn_aborted", "interrupted"),
+            ("error", "failed"),
+        ):
+            event = {"type": "event_msg", "payload": {"type": kind, "turn_id": "t"}}
+            tail, end = self.read([start, event], mode="journal", offset=offset)
+            index, _ = self.read([start, event], mode="index", offset=end)
+            self.assertEqual(index["turn"], tail["turn"])
+            self.assertEqual(tail["turn"]["status"], status)
+            self.assertEqual(tail["turn"]["offset"], offset)
+
     def test_complete_lines_only(self):
         records = self.fixture("codex-native-history.json")["records"]
         for mode in ("journal", "offline", "index"):
