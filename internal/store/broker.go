@@ -9,7 +9,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
-func (s *Store) BrokerRequests(ctx context.Context, sid, rid uuid.UUID, service *uuid.UUID, errorsOnly bool, limit int, cursor string) (session.Page[db.BrokerRequest], error) {
+func (s *Store) BrokerRequests(ctx context.Context, sid, rid uuid.UUID, service *uuid.UUID, errorsOnly, ascending bool, limit int, cursor string) (session.Page[db.BrokerRequest], error) {
 	var page session.Page[db.BrokerRequest]
 	if limit < 1 || limit > 100 {
 		return page, session.Problem(422, "validation_error", "Invalid page limit.")
@@ -18,13 +18,24 @@ func (s *Store) BrokerRequests(ctx context.Context, sid, rid uuid.UUID, service 
 		return page, err
 	}
 	scope := fmt.Sprintf("broker/%s/%s/%v/%t", sid, rid, service, errorsOnly)
-	var before int64
-	if cursor != "" && (decodeCursor(cursor, scope, &before) != nil || before < 1) {
+	if ascending {
+		scope += "/asc"
+	}
+	var cursorID int64
+	if cursor != "" && (decodeCursor(cursor, scope, &cursorID) != nil || cursorID < 1) {
 		return page, session.Problem(400, "invalid_cursor", "Invalid cursor.")
 	}
-	rows, err := db.New(s.Pool).ListBrokerRequests(ctx, db.ListBrokerRequestsParams{
-		RunID: rid, ServiceID: service, ErrorsOnly: errorsOnly, BeforeID: before, PageSize: int32(limit + 1),
-	})
+	q := db.New(s.Pool)
+	params := db.ListBrokerRequestsParams{
+		RunID: rid, ServiceID: service, ErrorsOnly: errorsOnly, CursorID: cursorID, PageSize: int32(limit + 1),
+	}
+	var rows []db.BrokerRequest
+	var err error
+	if ascending {
+		rows, err = q.ListBrokerRequestsAsc(ctx, db.ListBrokerRequestsAscParams(params))
+	} else {
+		rows, err = q.ListBrokerRequests(ctx, params)
+	}
 	if err != nil {
 		return page, err
 	}

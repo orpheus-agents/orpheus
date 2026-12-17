@@ -1138,6 +1138,24 @@ func (e ListRunsParamsOrder) Valid() bool {
 	}
 }
 
+// Defines values for ListBrokerRequestsParamsOrder.
+const (
+	ListBrokerRequestsParamsOrderAsc  ListBrokerRequestsParamsOrder = "asc"
+	ListBrokerRequestsParamsOrderDesc ListBrokerRequestsParamsOrder = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListBrokerRequestsParamsOrder enum.
+func (e ListBrokerRequestsParamsOrder) Valid() bool {
+	switch e {
+	case ListBrokerRequestsParamsOrderAsc:
+		return true
+	case ListBrokerRequestsParamsOrderDesc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Accepted defines model for Accepted.
 type Accepted struct {
 	// MessageID ID of the last accepted message in the ordered batch.
@@ -2277,11 +2295,17 @@ type CreateRunParams struct {
 
 // ListBrokerRequestsParams defines parameters for ListBrokerRequests.
 type ListBrokerRequestsParams struct {
-	Limit      *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	Cursor     *string             `form:"cursor,omitempty" json:"cursor,omitempty"`
-	ServiceID  *openapi_types.UUID `form:"service_id,omitempty" json:"service_id,omitempty"`
-	ErrorsOnly *bool               `form:"errors_only,omitempty" json:"errors_only,omitempty"`
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Order Order by request ID. Keep the order and filters unchanged when passing a cursor.
+	Order      *ListBrokerRequestsParamsOrder `form:"order,omitempty" json:"order,omitempty"`
+	Cursor     *string                        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	ServiceID  *openapi_types.UUID            `form:"service_id,omitempty" json:"service_id,omitempty"`
+	ErrorsOnly *bool                          `form:"errors_only,omitempty" json:"errors_only,omitempty"`
 }
+
+// ListBrokerRequestsParamsOrder defines parameters for ListBrokerRequests.
+type ListBrokerRequestsParamsOrder string
 
 // SendMessageParams defines parameters for SendMessage.
 type SendMessageParams struct {
@@ -6041,6 +6065,18 @@ func NewListBrokerRequestsRequest(server string, sid openapi_types.UUID, rid ope
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Order != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "order", *params.Order, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {

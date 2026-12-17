@@ -43,13 +43,28 @@ func TestBrokerRequestHistory(t *testing.T) {
 		t.Fatal(p)
 	}
 	cursor := "?cursor=" + url.QueryEscape(*p.NextCursor)
-	p = get(cursor)
+	p = get(cursor + "&order=desc")
 	if len(p.Items) != 2 || p.Items[0].ServiceCode != nil || p.Items[0].ServiceID != gone || p.NextCursor != nil {
 		t.Fatal(p)
 	}
 	if len(get("?errors_only=true").Items) != 2 || len(get("?service_id="+gone.String()).Items) != 1 {
 		t.Fatal("filters")
 	}
+	asc := get("?order=asc&limit=2")
+	if len(asc.Items) != 2 || *asc.Items[0].HTTPStatus != 200 || *asc.Items[1].HTTPStatus != 403 || asc.NextCursor == nil {
+		t.Fatal(asc)
+	}
+	next := "?cursor=" + url.QueryEscape(*asc.NextCursor)
+	if last := get(next + "&order=asc"); len(last.Items) != 1 || *last.Items[0].HTTPStatus != 404 || last.NextCursor != nil {
+		t.Fatal(last)
+	}
+	if filtered := get("?order=asc&errors_only=true&service_id=" + id.String()); len(filtered.Items) != 1 || *filtered.Items[0].HTTPStatus != 404 {
+		t.Fatal(filtered)
+	}
+	externalRequest(t, server, "GET", path+cursor+"&order=asc", "", "", 400)
+	externalRequest(t, server, "GET", path+next, "", "", 400)
+	externalRequest(t, server, "GET", path+next+"&order=asc&errors_only=true", "", "", 400)
+	externalRequest(t, server, "GET", path+"?order=invalid", "", "", 422)
 	externalRequest(t, server, "GET", path+cursor+"&errors_only=true", "", "", 400)
 	externalRequest(t, server, "GET", strings.Replace(path, a.SessionID.String(), uuid.NewString(), 1), "", "", 404)
 }

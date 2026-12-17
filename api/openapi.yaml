@@ -3851,6 +3851,10 @@ paths:
                   name: limit
                   schema: {type: integer, minimum: 1, maximum: 100, default: 50}
                 - in: query
+                  name: order
+                  description: Order by request ID. Keep the order and filters unchanged when passing a cursor.
+                  schema: {type: string, enum: [asc, desc], default: desc}
+                - in: query
                   name: cursor
                   schema: {type: string}
                 - in: query

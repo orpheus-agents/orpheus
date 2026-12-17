@@ -5,9 +5,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id;
 -- name: ListBrokerRequests :many
 SELECT * FROM broker_requests
 WHERE run_id = $1 AND (sqlc.narg(service_id)::uuid IS NULL OR service_id = sqlc.narg(service_id))
-  AND (sqlc.arg(before_id)::bigint = 0 OR id < sqlc.arg(before_id))
+  AND (sqlc.arg(cursor_id)::bigint = 0 OR id < sqlc.arg(cursor_id))
   AND (NOT sqlc.arg(errors_only)::boolean OR outcome <> 'upstream' OR http_status >= 400)
 ORDER BY id DESC LIMIT sqlc.arg(page_size);
+
+-- name: ListBrokerRequestsAsc :many
+SELECT * FROM broker_requests
+WHERE run_id = $1 AND (sqlc.narg(service_id)::uuid IS NULL OR service_id = sqlc.narg(service_id))
+  AND id > sqlc.arg(cursor_id)::bigint
+  AND (NOT sqlc.arg(errors_only)::boolean OR outcome <> 'upstream' OR http_status >= 400)
+ORDER BY id ASC LIMIT sqlc.arg(page_size);
 
 -- name: BrokerAccess :one
 -- One snapshot for selection, phase and deadline. Hook phase names may outlive

@@ -70,7 +70,7 @@ ORDER BY id DESC LIMIT $5
 type ListBrokerRequestsParams struct {
 	RunID      uuid.UUID  `json:"run_id"`
 	ServiceID  *uuid.UUID `json:"service_id"`
-	BeforeID   int64      `json:"before_id"`
+	CursorID   int64      `json:"cursor_id"`
 	ErrorsOnly bool       `json:"errors_only"`
 	PageSize   int32      `json:"page_size"`
 }
@@ -79,7 +79,60 @@ func (q *Queries) ListBrokerRequests(ctx context.Context, arg ListBrokerRequests
 	rows, err := q.db.Query(ctx, listBrokerRequests,
 		arg.RunID,
 		arg.ServiceID,
-		arg.BeforeID,
+		arg.CursorID,
+		arg.ErrorsOnly,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []BrokerRequest{}
+	for rows.Next() {
+		var i BrokerRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.ServiceID,
+			&i.StartedAt,
+			&i.DurationMs,
+			&i.HttpStatus,
+			&i.Outcome,
+			&i.Phase,
+			&i.Method,
+			&i.RequestTarget,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBrokerRequestsAsc = `-- name: ListBrokerRequestsAsc :many
+SELECT id, run_id, service_id, started_at, duration_ms, http_status, outcome, phase, method, request_target FROM broker_requests
+WHERE run_id = $1 AND ($2::uuid IS NULL OR service_id = $2)
+  AND id > $3::bigint
+  AND (NOT $4::boolean OR outcome <> 'upstream' OR http_status >= 400)
+ORDER BY id ASC LIMIT $5
+`
+
+type ListBrokerRequestsAscParams struct {
+	RunID      uuid.UUID  `json:"run_id"`
+	ServiceID  *uuid.UUID `json:"service_id"`
+	CursorID   int64      `json:"cursor_id"`
+	ErrorsOnly bool       `json:"errors_only"`
+	PageSize   int32      `json:"page_size"`
+}
+
+func (q *Queries) ListBrokerRequestsAsc(ctx context.Context, arg ListBrokerRequestsAscParams) ([]BrokerRequest, error) {
+	rows, err := q.db.Query(ctx, listBrokerRequestsAsc,
+		arg.RunID,
+		arg.ServiceID,
+		arg.CursorID,
 		arg.ErrorsOnly,
 		arg.PageSize,
 	)

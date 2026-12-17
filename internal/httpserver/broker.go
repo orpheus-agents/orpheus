@@ -9,7 +9,8 @@ import (
 
 func (s *Server) ListBrokerRequests(ctx context.Context, r api.ListBrokerRequestsRequestObject) (api.ListBrokerRequestsResponseObject, error) {
 	p := r.Params
-	page, err := s.Store.BrokerRequests(ctx, r.Sid, r.Rid, p.ServiceID, value(p.ErrorsOnly, false), value(p.Limit, 50), value(p.Cursor, ""))
+	ascending := value(p.Order, api.ListBrokerRequestsParamsOrderDesc) == api.ListBrokerRequestsParamsOrderAsc
+	page, err := s.Store.BrokerRequests(ctx, r.Sid, r.Rid, p.ServiceID, value(p.ErrorsOnly, false), ascending, value(p.Limit, 50), value(p.Cursor, ""))
 	if err != nil {
 		return nil, err
 	}

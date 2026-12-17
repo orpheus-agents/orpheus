@@ -76,9 +76,10 @@ same session. Existing harness processes retain their environment.
 Upstream responses may themselves expose sensitive data.
 
 Read `GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests` using the
-same authorization as run details. Filter by `service_id` or `errors_only`,
-and pass `next_cursor` as `cursor` with the same filters. The newest IDs come
-first. Page size defaults to 50 and accepts 1–100. A missing service code
+same authorization as run details. The default `order=desc` returns the highest
+request IDs first. Use `order=asc` to read from the beginning. Filter by
+`service_id` or `errors_only`. Pass `next_cursor` as `cursor` with the same
+order and filters. Page size defaults to 50 and accepts 1–100. A missing service code
 means its UUID is no longer configured. The history includes query values
 with recognized credentials masked. Treat search terms and other parameters
 as potentially sensitive. Broker logs omit both the path and the query.

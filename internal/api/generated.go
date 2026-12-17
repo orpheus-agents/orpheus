@@ -1144,6 +1144,24 @@ func (e ListRunsParamsOrder) Valid() bool {
 	}
 }
 
+// Defines values for ListBrokerRequestsParamsOrder.
+const (
+	ListBrokerRequestsParamsOrderAsc  ListBrokerRequestsParamsOrder = "asc"
+	ListBrokerRequestsParamsOrderDesc ListBrokerRequestsParamsOrder = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListBrokerRequestsParamsOrder enum.
+func (e ListBrokerRequestsParamsOrder) Valid() bool {
+	switch e {
+	case ListBrokerRequestsParamsOrderAsc:
+		return true
+	case ListBrokerRequestsParamsOrderDesc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Accepted defines model for Accepted.
 type Accepted struct {
 	// MessageID ID of the last accepted message in the ordered batch.
@@ -2283,11 +2301,17 @@ type CreateRunParams struct {
 
 // ListBrokerRequestsParams defines parameters for ListBrokerRequests.
 type ListBrokerRequestsParams struct {
-	Limit      *int                `form:"limit,omitempty" json:"limit,omitempty"`
-	Cursor     *string             `form:"cursor,omitempty" json:"cursor,omitempty"`
-	ServiceID  *openapi_types.UUID `form:"service_id,omitempty" json:"service_id,omitempty"`
-	ErrorsOnly *bool               `form:"errors_only,omitempty" json:"errors_only,omitempty"`
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Order Order by request ID. Keep the order and filters unchanged when passing a cursor.
+	Order      *ListBrokerRequestsParamsOrder `form:"order,omitempty" json:"order,omitempty"`
+	Cursor     *string                        `form:"cursor,omitempty" json:"cursor,omitempty"`
+	ServiceID  *openapi_types.UUID            `form:"service_id,omitempty" json:"service_id,omitempty"`
+	ErrorsOnly *bool                          `form:"errors_only,omitempty" json:"errors_only,omitempty"`
 }
+
+// ListBrokerRequestsParamsOrder defines parameters for ListBrokerRequests.
+type ListBrokerRequestsParamsOrder string
 
 // SendMessageParams defines parameters for SendMessage.
 type SendMessageParams struct {
@@ -4525,6 +4549,19 @@ func (siw *ServerInterfaceWrapper) ListBrokerRequests(w http.ResponseWriter, r *
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", r.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "order"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "order", Err: err})
 		}
 		return
 	}
@@ -9547,28 +9584,29 @@ var swaggerSpec = []string{
 	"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",
-	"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",
-	"4/Hg8/Xn/zcA",
+	"v02+8UDj9mGfdgD1k3inS/XcLLz6ffFqhH4lpLD6tyvk43pYlCzRLSpSdDcnDBXY1FjFttJPV0WKZR6G",
+	"lGzgYlhtje/5pa0B1XTgryob3DEagXsqtf4R3622WQ0ft7NB7ersHQF7+WEvP+zlh0d0BHQz+n5SRYJZ",
+	"QnSjuw5Xgn4e1TLNo72iuZG1V8Mui1td3/0KKLpNG+/S6fbcaW933XPRPRf95u2uFSvrxxttwLns5o5X",
+	"hMHJ6NfaSVSEpdWzb1ml/macsOGR7d2wezfsXhzYiwN7ceDbFAdqvDsUCBTJC13d+4EdikfoZ2vYxYJU",
+	"DYp5gf8oSWef4lPEgsYLCc4yOUJvg07FLr4NYYaIDpw3BeV18WfTz0HH69m1VX2PU44YVwhPpyRRFTfw",
+	"43KBaDOQTEbbOnzwEHrkzsaCTIkgLPma2xs7drtyrft+x49haalwNWZpYQQVeAYhpXoTaEpJlpoLC1Io",
+	"wsqepSyIuWX6HmNBiRz9VVr33Vihok8Lv7Q0KycdPfwcZXq6o/bFgsyoVJqYVnS4M9D50rVakJWEjDOK",
+	"pfarKTxzvWpGyM6O7gRVpCKipkeO71ryzoAIvv6vg3eimJNSHpxfXf6MjLSNJFFAxA9H6CyxJAnAJ9EN",
+	"SXhOUAWpRoN5RPMceLYi2cL0ruclbFcqLJSuOf/+Quc3cfGJiK5gW4fNO23b7Cd55L7N9XmbJ93Ci/31",
+	"23J3WANhkCv4HTsoBNdB+WczwtSP/D6Ae0xYivR6bghNnEgtgOQ8pdNFNS4XbWGk8752XtD2jTH9jWs3",
+	"pl936XSPWbtoNI0Zsgfm5WazxGWtp7uPb/yl6M4QUehupBVy183JsYE95my/YzWOCQWP3r+6Yf8AXcvJ",
+	"GCAt0jwvFYBjhH7KC7WIpSoHQ3h5AaRM3WvPk0MjsWyDAJruyDsWGRqTPHKb7WVX16xsLy/s6G4a8Hro",
+	"ItcUD5YQwsBIC6WaPwVjBpg7lvhTzt681o2YtKVzhABTEZUoPKD7g7u7uwO4ugelyAhLeOoSGbU5JFsg",
+	"zgiCodzB6NtySTK8gGx9MvTN1w7RG/rjCL1jpnWaD9SD990xMM4Sou+4Q+sR+sgkz2hCTW6dxW37DghN",
+	"sXaYFp7nDgiNW3E8Pm7D45wznUWIkaQzRlK9KwRndfD+3dUHJNb0BvwH4KK+FKblp8kHREA0R4NVHoAv",
+	"dncyDvdAKovm4yfAgc0jDQ8HBXeVcL3pZUq1pdLfGcj2lPrqARKh704Oj83FqX/nr0x4n+LXp+5m7Htm",
+	"1cXQG+wu1Vi7FKeIqzkRd1QSdDI+0YvWqbeE6V2OECP3CuUlBAfBKsxJ4xvJs1IRfdboO20ILNUcCV4q",
+	"Ip+cInu6yAn2emFWHNcM6he4MFwASblfOHVYiVKqTlx/rffVr4U+uVddJqSj8ckPq41Gx+OjCOwUFgpd",
+	"vT8wabnKHUdmV9br1ugvLtL36OPl66/4mgSX2V2TFTfBkbtbQxbgFUhAJqljVFu7FMvPoXYTeKm6GYQ3",
+	"+KxrtyF/lDizlpsqXfoUJRnBwg3HP1EyQl5RVUTklGkmNycaAdx9WILwsPw+quYlueWfzMjmht7UXX9f",
+	"VFqxogcXKIShlUS4QBtiweo9AyJInGdPc6JwihUOqGIjugLn2Rv30loSJozvhv+3+zxbs9qq1klsZHvl",
+	"qPHr/RLHdraC4VXLW//Elm/WfCtu4z2YX+tDTsktyXiRAxyGg1Jkg5eDuVLFy6dPNRbMuVQvfxiPx4PP",
+	"15//3wA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
