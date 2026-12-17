@@ -24,6 +24,7 @@ type Driver struct {
 	thread          *Thread
 	readAt          time.Time
 	interruptID     string
+	confirmAt       time.Time
 	orders          map[string]itemOrder
 	commands        map[string]json.RawMessage
 	indexLoaded     bool
@@ -298,9 +299,8 @@ func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offs
 	return snapshot, err
 }
 
-func (d *Driver) reconcileInterruption(thread *Thread, requestedAt time.Time, notifications []notification) []notification {
+func (d *Driver) reconcileInterruption(thread *Thread, notifications []notification) []notification {
 	now := time.Now()
-	confirmAt := d.readAt
 	d.readAt = now.Add(30 * time.Second)
 	pending := d.interruptID
 	d.interruptID = ""
@@ -333,13 +333,11 @@ func (d *Driver) reconcileInterruption(thread *Thread, requestedAt time.Time, no
 		}
 		return n.Method == "turn/started" && json.Unmarshal(n.Params, &p) == nil && p.Turn.ID == last.ID
 	}) {
-		confirmAt = now.Add(time.Second)
+		d.confirmAt = now.Add(time.Second)
 	}
-	if requestedAt.Before(confirmAt) {
-		last.Status = "inProgress"
-		d.interruptID = last.ID
-		d.readAt = confirmAt
-	}
+	last.Status = "inProgress"
+	d.interruptID = last.ID
+	d.readAt = d.confirmAt
 	return notifications
 }
 
@@ -355,64 +353,12 @@ func (d *Driver) drain() ([]notification, bool) {
 	return notifications, dirty
 }
 
-func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
-	startOffset := offset
-	notifications, dirty := d.drain()
-	select {
-	case <-d.rpc.done:
-		return harness.Snapshot{}, harness.ErrUncertain
-	default:
-	}
-	if d.historyOnly {
-		return d.historySnapshot(ctx, thread, path)
-	}
-	full := d.thread == nil || dirty || !time.Now().Before(d.readAt) || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "turn/completed" })
-	if full {
-		var out struct {
-			Thread Thread `json:"thread"`
-		}
-		requestedAt := time.Now()
-		if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
-			d.rpc.markDirty()
-			if errors.Is(err, errResponseTooLarge) {
-				d.historyOnly = true
-				return d.historySnapshot(ctx, thread, path)
-			}
-			if e, ok := errors.AsType[*RPCError](err); ok && strings.Contains(strings.ToLower(e.NativeMessage), "not found") {
-				return harness.Snapshot{}, harness.FailureCause("context_lost", "Harness context is unavailable.", err)
-			}
-			return harness.Snapshot{}, err
-		}
-		// Only items in the RPC response can disambiguate a startup interruption.
-		notifications = d.reconcileInterruption(&out.Thread, requestedAt, notifications)
-		// A completion read may omit a tool whose start we already observed.
-		// Retain its identity so an interrupted tool is reported as unknown.
-		if d.thread != nil {
-			for i := range out.Thread.Turns {
-				turn := &out.Thread.Turns[i]
-				previous := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == turn.ID })
-				if previous >= 0 {
-					for _, item := range d.thread.Turns[previous].Items {
-						// A cached message may only be an item/started placeholder.
-						// Its ID must not hide missing final text from journal recovery.
-						if item.Type == "agentMessage" || item.Type == "contextCompaction" {
-							continue
-						}
-						turn.Items = mergeItem(turn.Items, item, false)
-					}
-				}
-			}
-		}
-		d.thread = &out.Thread
-	}
-	if d.thread.Path != nil {
-		path = d.thread.Path
-	}
-	if path != nil && !d.indexLoaded {
+func (d *Driver) readJournal(ctx context.Context, path string, offset int64, readItems bool) (int64, error) {
+	if !d.indexLoaded {
 		if offset > 0 {
 			var index journalIndex
-			if err := readNative(ctx, d.rpc.sandbox, "index", *path, offset, d.limit, &index); err != nil {
-				return harness.Snapshot{}, err
+			if err := readNative(ctx, d.rpc.sandbox, "index", path, offset, d.limit, &index); err != nil {
+				return offset, err
 			}
 			// A native rollout rewrite can move the byte boundary saved on the previous attach.
 			offset = index.Offset
@@ -428,12 +374,11 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 		}
 		d.indexLoaded = true
 	}
-	if path != nil && (full || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "item/completed" || n.Method == "turn/completed" })) {
+	if readItems {
 		for {
 			var batch journalBatch
-			if err := readNative(ctx, d.rpc.sandbox, "journal", *path, offset, d.limit, &batch); err != nil {
-				d.rpc.markDirty()
-				return harness.Snapshot{}, err
+			if err := readNative(ctx, d.rpc.sandbox, "journal", path, offset, d.limit, &batch); err != nil {
+				return offset, err
 			}
 			previous := offset
 			offset = batch.Offset
@@ -459,6 +404,72 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				break
 			}
 		}
+	}
+	return offset, nil
+}
+
+func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
+	startOffset := offset
+	notifications, dirty := d.drain()
+	select {
+	case <-d.rpc.done:
+		return harness.Snapshot{}, harness.ErrUncertain
+	default:
+	}
+	if d.historyOnly {
+		return d.historySnapshot(ctx, thread, path)
+	}
+	full := d.thread == nil || dirty || !time.Now().Before(d.readAt) || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "turn/completed" })
+	var out struct {
+		Thread Thread `json:"thread"`
+	}
+	requestedAt := time.Now()
+	if full {
+		if err := d.rpc.Call(ctx, "thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &out); err != nil {
+			d.rpc.markDirty()
+			if errors.Is(err, errResponseTooLarge) {
+				d.historyOnly = true
+				return d.historySnapshot(ctx, thread, path)
+			}
+			if e, ok := errors.AsType[*RPCError](err); ok && strings.Contains(strings.ToLower(e.NativeMessage), "not found") {
+				return harness.Snapshot{}, harness.FailureCause("context_lost", "Harness context is unavailable.", err)
+			}
+			return harness.Snapshot{}, err
+		}
+		if out.Thread.Path != nil {
+			path = out.Thread.Path
+		}
+	} else if d.thread.Path != nil {
+		path = d.thread.Path
+	}
+	var journalErr error
+	if path != nil {
+		readItems := full || slices.ContainsFunc(notifications, func(n notification) bool { return n.Method == "item/completed" || n.Method == "turn/completed" })
+		offset, journalErr = d.readJournal(ctx, *path, offset, readItems)
+	}
+	if full {
+		// Collect lifecycle events through the journal read. Classify the raw
+		// response before restoring cached items, even when the journal failed.
+		notifications = d.reconcileInterruption(&out.Thread, notifications)
+		// A completion read may omit a tool whose start we already observed.
+		// Retain its identity so an interrupted tool is reported as unknown.
+		if d.thread != nil {
+			for i := range out.Thread.Turns {
+				turn := &out.Thread.Turns[i]
+				previous := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == turn.ID })
+				if previous >= 0 {
+					for _, item := range d.thread.Turns[previous].Items {
+						// A cached message may only be an item/started placeholder.
+						// Its ID must not hide missing final text from journal recovery.
+						if item.Type == "agentMessage" || item.Type == "contextCompaction" {
+							continue
+						}
+						turn.Items = mergeItem(turn.Items, item, false)
+					}
+				}
+			}
+		}
+		d.thread = &out.Thread
 	}
 	for _, n := range notifications {
 		switch n.Method {
@@ -510,6 +521,11 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				d.thread.Turns[index].Items = mergeItem(d.thread.Turns[index].Items, p.Item, n.Method == "item/completed")
 			}
 		}
+	}
+	// Keep lifecycle events applied above so a retry cannot lose a completion.
+	if journalErr != nil {
+		d.readAt = time.Time{}
+		return harness.Snapshot{}, journalErr
 	}
 	// A durable completion must not be hidden by an item/started placeholder.
 	// Keep unfinished tools only when the journal has no completion for them.
@@ -600,6 +616,21 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 		}
 	} else {
 		d.divergenceReads = 0
+	}
+	// Commit an inferred interruption only after all reads succeeded. If new
+	// events arrived during recovery, process them on the next refresh first.
+	if full && d.interruptID != "" && !requestedAt.Before(d.confirmAt) {
+		if notify, dirty := d.rpc.updates(); !notify && !dirty {
+			for i := range d.thread.Turns {
+				turn := &d.thread.Turns[i]
+				if turn.ID == d.interruptID && turn.Status == "inProgress" {
+					turn.Status = "interrupted"
+					snapshot = d.normalize()
+				}
+			}
+			d.interruptID = ""
+			d.readAt = time.Now().Add(30 * time.Second)
+		}
 	}
 	snapshot.Path = path
 	snapshot.Offset = offset

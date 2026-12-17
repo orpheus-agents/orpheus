@@ -313,6 +313,51 @@ func TestInterruptionConfirmationTiming(t *testing.T) {
 	}
 }
 
+func TestInterruptionDuringJournalRead(t *testing.T) {
+	for _, scenario := range []string{"start", "completion", "retry after completion"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+				d, box, _ := fixtureDriver(t, &thread)
+				if s, err := d.Snapshot(t.Context(), thread.ID, nil, 0); err != nil || s.Turns[0].Status != session.Running {
+					t.Fatal(s, err)
+				}
+				d.Committed()
+				time.Sleep(time.Second)
+				path := "/rollout.jsonl"
+				complete := []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}`)
+				if scenario == "retry after completion" {
+					write := box.stream.write
+					box.stream.write = func(raw []byte) {
+						d.rpc.receive(t.Context(), complete)
+						write(raw)
+					}
+					box.run = func(context.Context, string) ([]byte, error) { return nil, os.ErrInvalid }
+					if _, err := d.Snapshot(t.Context(), thread.ID, &path, 0); err == nil {
+						t.Fatal("expected journal failure")
+					}
+					box.stream.write = write
+				}
+				want := session.Completed
+				box.run = func(context.Context, string) ([]byte, error) {
+					switch scenario {
+					case "start":
+						want = session.Running
+						d.rpc.receive(t.Context(), []byte(`{"method":"turn/started","params":{"turn":{"id":"turn","status":"inProgress"}}}`))
+					case "completion":
+						d.rpc.receive(t.Context(), complete)
+					}
+					return []byte(`{"exhausted":true}`), nil
+				}
+				s, err := d.Snapshot(t.Context(), thread.ID, &path, 0)
+				if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != want {
+					t.Fatalf("want %s, got %+v, %v", want, s.Turns, err)
+				}
+			})
+		})
+	}
+}
+
 func TestConfirmedEmptyInterruption(t *testing.T) {
 	for _, source := range []string{"completedAt", "turn/completed"} {
 		t.Run(source, func(t *testing.T) {
