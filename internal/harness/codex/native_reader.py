@@ -313,6 +313,41 @@ class Compactions:
         }
 
 
+def lifecycle(record, offset, current, previous):
+    kind = record.get("type")
+    payload = record.get("payload", {})
+    if not isinstance(payload, dict):
+        return None
+    explicit = payload.get("turn_id")
+    owner = explicit or current
+    event = payload.get("type") if kind == "event_msg" else None
+    status = {
+        "task_started": "inProgress",
+        "task_complete": "completed",
+        "turn_aborted": "interrupted",
+        "error": "failed",
+    }.get(event)
+    if not status:
+        # A committed record with an explicit turn ID, including provider
+        # usage, is activity even when its live notification is missing.
+        if (
+            not explicit
+            and kind not in ("compacted", "response_item", "turn_context")
+            and event not in ("item_started", "item_completed", "token_count")
+        ):
+            return None
+        if previous and (previous["id"] != owner or previous["status"] != "inProgress"):
+            return None
+        return {"id": owner, "status": "inProgress", "offset": offset}
+    turn = {"id": owner, "status": status, "offset": offset}
+    if status == "completed" and payload.get("error") is not None:
+        turn["status"] = "failed"
+        turn["error"] = payload["error"]
+    elif status == "failed":
+        turn["error"] = payload
+    return turn
+
+
 def journal():
     path, offset, limit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     items = []
@@ -320,6 +355,7 @@ def journal():
     size = 0
     changed = set()
     compactions = Compactions(path)
+    turn = None
     with open(path, "rb") as f:
         f.seek(offset)
         for _ in range(128):
@@ -334,6 +370,7 @@ def journal():
                 for earlier_offset, _, earlier in records_before(path, offset):
                     compactions.observe(earlier, earlier_offset)
             marker = compactions.observe(record, offset)
+            turn = lifecycle(record, offset, compactions.turn, turn) or turn
             if marker:
                 items.append(marker)
             if record.get("type") == "event_msg" and p.get("type") in (
@@ -383,7 +420,11 @@ def journal():
                 break
     if changed:
         items.extend(command_outputs(path, offset, changed, limit).values())
-    print(json.dumps({"offset": offset, "items": items, "exhausted": exhausted}))
+    print(
+        json.dumps(
+            {"offset": offset, "items": items, "exhausted": exhausted, "turn": turn}
+        )
+    )
 
 
 def index():
@@ -393,8 +434,10 @@ def index():
     compactions = []
     tracker = Compactions(path)
     end = 0
+    turn = None
     for offset, end, record in records_before(path, stop):
         marker = tracker.observe(record, offset)
+        turn = lifecycle(record, offset, tracker.turn, turn) or turn
         if marker:
             compactions.append(marker)
         payload = record.get("payload", {})
@@ -421,6 +464,7 @@ def index():
                 "commands": commands,
                 "completed": completed,
                 "compactions": compactions,
+                "turn": turn,
                 "offset": end,
             }
         )
@@ -432,6 +476,7 @@ def offline():
     turns, orders, outputs, completed = {}, {}, {}, set()
     tracker = Compactions(path)
     current = None
+    latest = None
     with open(path, "rb") as f:
         for sequence, line in enumerate(iter(f.readline, b"")):
             if not line.endswith(b"\n"):
@@ -439,6 +484,9 @@ def offline():
             record = json.loads(line)
             p = record.get("payload", {})
             marker = tracker.observe(record, offset)
+            event = lifecycle(record, offset, current, latest)
+            if event:
+                latest = event
             if marker and current in turns:
                 ident = marker["id"]
                 orders[(current, ident)] = (item_time(record, sequence), offset)
@@ -464,13 +512,12 @@ def offline():
                             result = output(item, limit)
                             if result:
                                 outputs[ident] = result
-                elif kind == "error" and tid in turns:
-                    turns[tid]["error"] = p
-                    turns[tid]["status"] = "failed"
-                elif kind in ("task_complete", "turn_aborted") and tid in turns:
-                    turns[tid]["status"] = (
-                        "completed" if kind == "task_complete" else "interrupted"
-                    )
+                elif event and event["status"] != "inProgress" and tid in turns:
+                    turns[tid]["status"] = event["status"]
+                    if "error" in event:
+                        turns[tid]["error"] = event["error"]
+                    else:
+                        turns[tid].pop("error", None)
             offset = f.tell()
     for tid, turn in turns.items():
         turn["items"] = sorted(
@@ -481,6 +528,7 @@ def offline():
         json.dumps(
             {
                 "turns": list(turns.values()),
+                "turn": latest,
                 "completed": sorted(completed),
                 "outputs": outputs,
                 "offset": offset,

@@ -42,6 +42,43 @@ class ReaderTests(unittest.TestCase):
     def test_python_310_syntax(self):
         ast.parse(SOURCE, feature_version=(3, 10))
 
+    def test_committed_turn_status_at_batch_boundary(self):
+        start = {
+            "type": "event_msg",
+            "payload": {"type": "task_started", "turn_id": "t"},
+        }
+        first, offset = self.read([start], mode="journal")
+        self.assertEqual(
+            first["turn"], {"id": "t", "status": "inProgress", "offset": 0}
+        )
+        for kind, status in (
+            ("task_complete", "completed"),
+            ("turn_aborted", "interrupted"),
+            ("error", "failed"),
+        ):
+            event = {"type": "event_msg", "payload": {"type": kind, "turn_id": "t"}}
+            tail, end = self.read([start, event], mode="journal", offset=offset)
+            index, _ = self.read([start, event], mode="index", offset=end)
+            self.assertEqual(index["turn"], tail["turn"])
+            self.assertEqual(tail["turn"]["status"], status)
+            self.assertEqual(tail["turn"]["offset"], offset)
+
+    def test_task_complete_with_error(self):
+        error = {"message": "failed request"}
+        records = [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}},
+            {
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "turn_id": "t", "error": error},
+            },
+        ]
+        journal, end = self.read(records, mode="journal")
+        index, _ = self.read(records, mode="index", offset=end)
+        offline, _ = self.read(records)
+        for turn in (journal["turn"], index["turn"], offline["turns"][0]):
+            self.assertEqual(turn["status"], "failed")
+            self.assertEqual(turn["error"], error)
+
     def test_complete_lines_only(self):
         records = self.fixture("codex-native-history.json")["records"]
         for mode in ("journal", "offline", "index"):
@@ -95,6 +132,8 @@ class ReaderTests(unittest.TestCase):
                     markers,
                 )
             offline, _ = self.read(records)
+            self.assertEqual(live["turn"]["offset"], markers[-1]["offset"])
+            self.assertEqual(offline["turn"], live["turn"])
             self.assertEqual(offline["offset"], size)
             self.assertEqual(
                 [i["position_unknown"] for i in offline["turns"][0]["items"]],

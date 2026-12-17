@@ -59,6 +59,8 @@ type RPC struct {
 	mu              sync.Mutex
 	pending         map[string]chan rpcMessage
 	notifications   []notification
+	watchedTurn     string
+	streamed        bool
 	generation      uint64
 	dirty           bool
 	limitsDirty     bool
@@ -222,6 +224,17 @@ func (r *RPC) receive(ctx context.Context, line []byte) {
 				r.notifications = nil
 			}
 			r.mu.Unlock()
+		default:
+			if strings.HasPrefix(message.Method, "item/") || strings.HasPrefix(message.Method, "turn/") {
+				r.mu.Lock()
+				if r.watchedTurn != "" && !r.streamed {
+					var p struct {
+						TurnID string `json:"turnId"`
+					}
+					r.streamed = json.Unmarshal(message.Params, &p) == nil && p.TurnID == r.watchedTurn
+				}
+				r.mu.Unlock()
+			}
 		}
 		return
 	}
@@ -380,6 +393,17 @@ func (r *RPC) Initialize(ctx context.Context) error {
 	defer cancel()
 	return r.write(ctx, map[string]string{"method": "initialized"})
 }
+
+// Observe streaming progress only while confirming an interruption. Coalesce
+// deltas without retaining their payloads or waking the worker for each chunk.
+func (r *RPC) watchInterruption(id string) (streamed, pending bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	streamed = r.watchedTurn == id && r.streamed
+	r.watchedTurn, r.streamed = id, false
+	return streamed, len(r.notifications) > 0 || r.dirty || r.disconnected
+}
+
 func (r *RPC) updates() (bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

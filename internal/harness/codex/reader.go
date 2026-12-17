@@ -28,12 +28,20 @@ type journalItem struct {
 	Argv            json.RawMessage `json:"argv"`
 	Output
 }
+type journalTurn struct {
+	ID     string          `json:"id"`
+	Status string          `json:"status"`
+	Offset int64           `json:"offset"`
+	Error  json.RawMessage `json:"error"`
+}
 type journalBatch struct {
+	Turn      *journalTurn  `json:"turn"`
 	Items     []journalItem `json:"items"`
 	Offset    int64         `json:"offset"`
 	Exhausted bool          `json:"exhausted"`
 }
 type journalIndex struct {
+	Turn        *journalTurn               `json:"turn"`
 	Offset      int64                      `json:"offset"`
 	Compactions []journalItem              `json:"compactions"`
 	Orders      map[string]itemOrder       `json:"orders"`
@@ -42,6 +50,7 @@ type journalIndex struct {
 }
 type offlineHistory struct {
 	Thread
+	Turn      *journalTurn      `json:"turn"`
 	Completed []string          `json:"completed"`
 	Outputs   map[string]Output `json:"outputs"`
 	Offset    int64             `json:"offset"`
