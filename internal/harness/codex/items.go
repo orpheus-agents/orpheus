@@ -30,10 +30,11 @@ type NativeItem struct {
 	ExitCode         *int            `json:"exitCode"`
 }
 type NativeTurn struct {
-	ID     string          `json:"id"`
-	Status string          `json:"status"`
-	Items  []NativeItem    `json:"items"`
-	Error  json.RawMessage `json:"error"`
+	ID          string          `json:"id"`
+	Status      string          `json:"status"`
+	CompletedAt *int64          `json:"completedAt,omitempty"`
+	Items       []NativeItem    `json:"items"`
+	Error       json.RawMessage `json:"error"`
 }
 type Thread struct {
 	ID    string       `json:"id"`

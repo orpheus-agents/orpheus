@@ -23,6 +23,7 @@ type Driver struct {
 	outputs         map[string]Output
 	thread          *Thread
 	readAt          time.Time
+	interruptID     string
 	orders          map[string]itemOrder
 	commands        map[string]json.RawMessage
 	indexLoaded     bool
@@ -296,6 +297,41 @@ func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offs
 	}
 	return snapshot, err
 }
+
+func (d *Driver) acceptRead(thread *Thread) {
+	previous := d.thread
+	d.thread = thread
+	now := time.Now()
+	confirmAt := d.readAt
+	d.readAt = now.Add(30 * time.Second)
+	if len(thread.Turns) == 0 {
+		return
+	}
+	last := &thread.Turns[len(thread.Turns)-1]
+	// Between turn/start and turn/started, thread/read can report an empty
+	// interrupted turn. Recheck it once unless turn/completed settles it first.
+	if last.Status != "interrupted" || last.CompletedAt != nil || len(last.Items) != 0 {
+		d.interruptID = ""
+		return
+	}
+	if previous != nil {
+		for _, turn := range previous.Turns {
+			if turn.ID == last.ID && terminalTurn(turn.Status) {
+				last.Status, last.Error = turn.Status, turn.Error
+				return
+			}
+		}
+	}
+	if d.interruptID != last.ID {
+		d.interruptID = last.ID
+		confirmAt = now.Add(time.Second)
+	}
+	if now.Before(confirmAt) {
+		last.Status = "inProgress"
+		d.readAt = confirmAt
+	}
+}
+
 func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
 	startOffset := offset
 	notifications, dirty := d.rpc.drain()
@@ -348,8 +384,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				}
 			}
 		}
-		d.thread = &out.Thread
-		d.readAt = time.Now().Add(30 * time.Second)
+		d.acceptRead(&out.Thread)
 	}
 	if d.thread.Path != nil {
 		path = d.thread.Path

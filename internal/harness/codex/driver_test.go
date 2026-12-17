@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
@@ -211,6 +212,69 @@ func TestSnapshotReplayAndReconnectIndex(t *testing.T) {
 		t.Fatal(modes)
 	}
 }
+func TestEmptyInterruptionAtStartup(t *testing.T) {
+	for _, next := range []string{"inProgress", "completed", "interrupted"} {
+		t.Run(next, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				thread := Thread{ID: "thread", Turns: []NativeTurn{
+					{ID: "old", Status: "interrupted"},
+					{ID: "new", Status: "interrupted"},
+				}}
+				d, _, reads := fixtureDriver(t, &thread)
+				check := func(want session.Status) {
+					t.Helper()
+					s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
+					if err != nil || len(s.Turns) != 2 || s.Turns[0].Status != session.Cancelled || s.Turns[1].Status != want {
+						t.Fatalf("want old cancelled and new %s, got %+v, %v", want, s.Turns, err)
+					}
+					d.Committed()
+				}
+				check(session.Running)
+				d.rpc.receive(t.Context(), []byte(`{"method":"turn/started","params":{"turn":{"id":"new","status":"inProgress"}}}`))
+				check(session.Running)
+				if *reads != 1 {
+					t.Fatal("reread too early")
+				}
+				time.Sleep(500 * time.Millisecond)
+				d.rpc.markDirty()
+				check(session.Running)
+				thread.Turns[1].Status = next
+				time.Sleep(500 * time.Millisecond)
+				if !d.HasUpdates() {
+					t.Fatal("no scheduled confirmation read")
+				}
+				check(map[string]session.Status{"inProgress": session.Running, "completed": session.Completed, "interrupted": session.Cancelled}[next])
+				if *reads != 3 || d.HasUpdates() {
+					t.Fatal("expected one confirmation read")
+				}
+			})
+		})
+	}
+}
+
+func TestConfirmedEmptyInterruption(t *testing.T) {
+	for _, source := range []string{"completedAt", "turn/completed"} {
+		t.Run(source, func(t *testing.T) {
+			thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+			d, _, _ := fixtureDriver(t, &thread)
+			if source == "completedAt" {
+				if err := json.Unmarshal([]byte(`{"completedAt":1797521028}`), &thread.Turns[0]); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				d.rpc.receive(t.Context(), []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"interrupted"}}}`))
+			}
+			for range 2 {
+				s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
+				if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != session.Cancelled {
+					t.Fatalf("expected immediate cancellation, got %+v, %v", s.Turns, err)
+				}
+				d.rpc.markDirty()
+			}
+		})
+	}
+}
+
 func TestNotificationsAvoidPollingAndKeepInterruptedStart(t *testing.T) {
 	thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "inProgress"}}}
 	d, _, reads := fixtureDriver(t, &thread)
