@@ -256,6 +256,29 @@ func TestEmptyInterruptionAtStartup(t *testing.T) {
 	}
 }
 
+func TestInterruptionStartBetweenReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
+		d, _, reads := fixtureDriver(t, &thread)
+		check := func(want session.Status, count int) {
+			t.Helper()
+			s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
+			if err != nil || len(s.Turns) != 1 || s.Turns[0].Status != want || *reads != count {
+				t.Fatalf("want %s after %d reads, got %+v after %d, %v", want, count, s.Turns, *reads, err)
+			}
+			d.Committed()
+		}
+		check(session.Running, 1)
+		time.Sleep(990 * time.Millisecond)
+		d.rpc.receive(t.Context(), []byte(`{"method":"turn/started","params":{"turn":{"id":"turn","status":"inProgress"}}}`))
+		check(session.Running, 1)
+		time.Sleep(10 * time.Millisecond)
+		check(session.Running, 1)
+		time.Sleep(990 * time.Millisecond)
+		check(session.Cancelled, 2)
+	})
+}
+
 func TestInterruptionConfirmationTiming(t *testing.T) {
 	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read"} {
 		t.Run(scenario, func(t *testing.T) {

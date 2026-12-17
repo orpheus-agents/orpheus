@@ -349,12 +349,7 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 	if missed {
 		d.rpc.markDirty()
 	}
-	if pending != last.ID || missed || slices.ContainsFunc(notifications, func(n notification) bool {
-		var p struct {
-			Turn NativeTurn `json:"turn"`
-		}
-		return n.Method == "turn/started" && json.Unmarshal(n.Params, &p) == nil && p.Turn.ID == last.ID
-	}) {
+	if pending != last.ID || missed {
 		d.confirmAt = now.Add(time.Second)
 	}
 	last.Status = "inProgress"
@@ -513,6 +508,15 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			if json.Unmarshal(n.Params, &p) != nil {
 				d.rpc.markDirty()
 				continue
+			}
+			if d.interruptID != "" && p.Turn.ID == d.interruptID {
+				if n.Method == "turn/started" {
+					d.confirmAt = time.Now().Add(time.Second)
+					d.readAt = d.confirmAt
+				} else if terminalTurn(p.Turn.Status) {
+					d.interruptID = ""
+					d.readAt = time.Now().Add(30 * time.Second)
+				}
 			}
 			index := slices.IndexFunc(d.thread.Turns, func(t NativeTurn) bool { return t.ID == p.Turn.ID })
 			if index < 0 {
