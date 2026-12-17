@@ -69,6 +69,50 @@ func TestBrokerRequestHistory(t *testing.T) {
 	externalRequest(t, server, "GET", strings.Replace(path, a.SessionID.String(), uuid.NewString(), 1), "", "", 404)
 }
 
+func TestBrokerRequestHistoryLateCommit(t *testing.T) {
+	server, s := testServer(t)
+	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", validBody, uuid.NewString(), 202))
+	path := "/api/v1/sessions/" + a.SessionID.String() + "/runs/" + a.RunID.String() + "/broker-requests?order=asc"
+	get := func(q string) api.BrokerRequestPage {
+		return decodeHTTP[api.BrokerRequestPage](t, externalRequest(t, server, "GET", path+q, "", "", 200))
+	}
+	ctx := t.Context()
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	record := func(q *db.Queries, status int16) {
+		t.Helper()
+		_, err := q.RecordBrokerRequest(ctx, db.RecordBrokerRequestParams{
+			RunID: a.RunID, ServiceID: uuid.New(), StartedAt: time.Now(), HttpStatus: &status,
+			Method: "GET", Phase: "agent", Outcome: "upstream",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(db.New(tx), 200)
+	record(db.New(s.Pool), 201)
+	record(db.New(s.Pool), 202)
+	first := get("&limit=1")
+	if len(first.Items) != 1 || *first.Items[0].HTTPStatus != 201 || first.NextCursor == nil {
+		t.Fatal(first)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	next := get("&cursor=" + url.QueryEscape(*first.NextCursor))
+	if len(next.Items) != 1 || *next.Items[0].HTTPStatus != 202 {
+		t.Fatal(next)
+	}
+	refreshed := get("")
+	if len(refreshed.Items) != 3 || *refreshed.Items[0].HTTPStatus != 200 ||
+		refreshed.Items[1].ID != first.Items[0].ID || refreshed.Items[2].ID != next.Items[0].ID {
+		t.Fatal(refreshed)
+	}
+}
+
 func TestBrokerAccess(t *testing.T) {
 	server, s := testServer(t)
 	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", validBody, uuid.NewString(), 202))

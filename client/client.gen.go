@@ -3274,6 +3274,10 @@ type ClientInterface interface {
 
 	// ListBrokerRequests List broker requests for a run
 	//
+	// List broker requests for a run in request ID order. A cursor continues
+	// from the last returned ID. Concurrent writes can commit out of order.
+	// Refresh loaded pages from the beginning to include late entries.
+	//
 	// Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
 	ListBrokerRequests(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -3967,6 +3971,10 @@ func (c *Client) GetRun(ctx context.Context, sid openapi_types.UUID, rid openapi
 }
 
 // ListBrokerRequests List broker requests for a run
+//
+// List broker requests for a run in request ID order. A cursor continues
+// from the last returned ID. Concurrent writes can commit out of order.
+// Refresh loaded pages from the beginning to include late entries.
 //
 // Corresponds with GET /api/v1/sessions/{sid}/runs/{rid}/broker-requests (the `ListBrokerRequests` operationId).
 func (c *Client) ListBrokerRequests(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *ListBrokerRequestsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -6951,6 +6959,10 @@ type ClientWithResponsesInterface interface {
 	GetRunWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetRunHTTPResponse, error)
 
 	// ListBrokerRequestsWithResponse List broker requests for a run
+	//
+	// List broker requests for a run in request ID order. A cursor continues
+	// from the last returned ID. Concurrent writes can commit out of order.
+	// Refresh loaded pages from the beginning to include late entries.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -10166,6 +10178,10 @@ func (c *ClientWithResponses) GetRunWithResponse(ctx context.Context, sid openap
 }
 
 // ListBrokerRequestsWithResponse List broker requests for a run
+//
+// List broker requests for a run in request ID order. A cursor continues
+// from the last returned ID. Concurrent writes can commit out of order.
+// Refresh loaded pages from the beginning to include late entries.
 //
 // Returns a wrapper object for the known response body format(s).
 //
