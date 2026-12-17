@@ -447,6 +447,10 @@ func (d *Driver) readJournal(ctx context.Context, path string, offset int64, rea
 func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
 	startOffset := offset
 	notifications, dirty := d.drain()
+	if dirty {
+		// Dropped notifications cannot establish a quiet interval.
+		d.interruptID = ""
+	}
 	select {
 	case <-d.rpc.done:
 		return harness.Snapshot{}, harness.ErrUncertain
@@ -658,7 +662,8 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			d.divergenceReads = 0
 		} else {
 			offset = startOffset
-			d.rpc.markDirty()
+			// Retry the read without discarding live notifications.
+			d.readAt = time.Time{}
 			for i := range snapshot.Turns {
 				if snapshot.Turns[i].Status.Terminal() {
 					snapshot.Turns[i].Status = session.Running
@@ -670,7 +675,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	}
 	// Commit an inferred interruption only after all reads succeeded. If new
 	// events arrived during recovery, process them on the next refresh first.
-	if full && d.interruptID != "" && !requestedAt.Before(d.confirmAt) {
+	if full && d.divergenceReads == 0 && d.interruptID != "" && !requestedAt.Before(d.confirmAt) {
 		if notify, dirty := d.rpc.updates(); !notify && !dirty {
 			for i := range d.thread.Turns {
 				turn := &d.thread.Turns[i]

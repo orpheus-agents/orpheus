@@ -132,6 +132,8 @@ class ReaderTests(unittest.TestCase):
                     markers,
                 )
             offline, _ = self.read(records)
+            self.assertEqual(live["turn"]["offset"], markers[-1]["offset"])
+            self.assertEqual(offline["turn"], live["turn"])
             self.assertEqual(offline["offset"], size)
             self.assertEqual(
                 [i["position_unknown"] for i in offline["turns"][0]["items"]],

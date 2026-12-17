@@ -314,11 +314,16 @@ class Compactions:
 
 
 def lifecycle(record, offset, current, previous):
-    if record.get("type") != "event_msg":
+    kind = record.get("type")
+    if kind not in ("event_msg", "compacted", "response_item", "turn_context"):
         return None
     payload = record.get("payload", {})
     owner = payload.get("turn_id") or current
-    if payload.get("type") in ("item_started", "item_completed"):
+    if kind != "event_msg" or payload.get("type") in (
+        "item_started",
+        "item_completed",
+        "token_count",
+    ):
         if previous and (previous["id"] != owner or previous["status"] != "inProgress"):
             return None
         return {"id": owner, "status": "inProgress", "offset": offset}
@@ -475,6 +480,9 @@ def offline():
             record = json.loads(line)
             p = record.get("payload", {})
             marker = tracker.observe(record, offset)
+            event = lifecycle(record, offset, current, latest)
+            if event:
+                latest = event
             if marker and current in turns:
                 ident = marker["id"]
                 orders[(current, ident)] = (item_time(record, sequence), offset)
@@ -482,9 +490,6 @@ def offline():
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
                 kind = p.get("type")
-                event = lifecycle(record, offset, current, latest)
-                if event:
-                    latest = event
                 if kind == "task_started":
                     current = tid
                     turns.setdefault(
@@ -503,7 +508,7 @@ def offline():
                             result = output(item, limit)
                             if result:
                                 outputs[ident] = result
-                elif event and tid in turns:
+                elif event and event["status"] != "inProgress" and tid in turns:
                     turns[tid]["status"] = event["status"]
                     if "error" in event:
                         turns[tid]["error"] = event["error"]

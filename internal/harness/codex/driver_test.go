@@ -238,7 +238,7 @@ func TestEmptyInterruptionAtStartup(t *testing.T) {
 					t.Fatal("reread too early")
 				}
 				time.Sleep(500 * time.Millisecond)
-				d.rpc.markDirty()
+				d.readAt = time.Time{}
 				if got := check(session.Running); len(got.Items) != 1 || got.Items[0].Text != "hello" {
 					t.Fatalf("cached user message lost: %+v", got)
 				}
@@ -280,7 +280,7 @@ func TestInterruptionStartBetweenReads(t *testing.T) {
 }
 
 func TestInterruptionConfirmationTiming(t *testing.T) {
-	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read", "item/started", "item/completed", "usage"} {
+	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read", "item/started", "item/completed", "usage", "notification gap"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
@@ -314,11 +314,14 @@ func TestInterruptionConfirmationTiming(t *testing.T) {
 				if scenario == "slow early read" {
 					d.rpc.timeout = time.Second
 					time.Sleep(500 * time.Millisecond)
-					d.rpc.markDirty()
+					d.readAt = time.Time{}
 				} else {
 					time.Sleep(time.Second)
 				}
-				if scenario == "start before read" {
+				if scenario == "notification gap" {
+					d.rpc.markDirty()
+				}
+				if scenario == "start before read" || scenario == "notification gap" {
 					d.rpc.receive(t.Context(), start)
 				}
 				if scenario == "completion during read" {
@@ -392,10 +395,13 @@ func TestInterruptionWithFreshRolloutStart(t *testing.T) {
 	}
 	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
 	d, _, _ := fixtureDriver(t, &thread)
-	for i, want := range []session.Status{session.Running, session.Running, session.Cancelled} {
-		if i == 1 {
-			start := []byte("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"turn\"}}\n")
-			if err := os.WriteFile(path, start, 0600); err != nil {
+	for i, want := range []session.Status{session.Running, session.Running, session.Running, session.Cancelled} {
+		if i == 1 || i == 2 {
+			records := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
+			if i == 2 {
+				records += `{"type":"compacted","payload":{"message":"summary"}}` + "\n"
+			}
+			if err := os.WriteFile(path, []byte(records), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
