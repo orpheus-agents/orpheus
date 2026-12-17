@@ -280,7 +280,7 @@ func TestInterruptionStartBetweenReads(t *testing.T) {
 }
 
 func TestInterruptionConfirmationTiming(t *testing.T) {
-	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read", "item/started", "item/completed", "usage", "notification gap"} {
+	for _, scenario := range []string{"slow early read", "start before read", "start during read", "completion during read", "item/started", "item/completed", "usage", "notification gap", "stream"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}
@@ -302,6 +302,13 @@ func TestInterruptionConfirmationTiming(t *testing.T) {
 						time.Sleep(600 * time.Millisecond)
 					case "start during read":
 						d.rpc.receive(t.Context(), start)
+					case "stream":
+						for range 1500 {
+							d.rpc.receive(t.Context(), []byte(`{"method":"item/agentMessage/delta","params":{"turnId":"turn","delta":"x"}}`))
+						}
+						if notify, dirty := d.rpc.updates(); notify || dirty {
+							t.Fatal("stream filled the notification queue")
+						}
 					case "completion during read":
 						d.rpc.receive(t.Context(), []byte(`{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}`))
 					case "item/started", "item/completed":
@@ -386,6 +393,28 @@ func TestInterruptionDuringJournalRead(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestInterruptionJournalActivityBetweenReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		thread := Thread{ID: "thread", Turns: []NativeTurn{{ID: "old", Status: "completed"}, {ID: "new", Status: "interrupted"}}}
+		d, box, reads := fixtureDriver(t, &thread)
+		if _, err := d.Snapshot(t.Context(), thread.ID, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(990 * time.Millisecond)
+		box.run = func(context.Context, string) ([]byte, error) {
+			return []byte(`{"turn":{"id":"new","status":"inProgress","offset":42},"exhausted":true}`), nil
+		}
+		d.rpc.receive(t.Context(), []byte(`{"method":"item/completed","params":{"turnId":"old","item":{"id":"msg","type":"userMessage"}}}`))
+		if _, err := d.Snapshot(t.Context(), thread.ID, new("/rollout.jsonl"), 0); err != nil || *reads != 1 {
+			t.Fatal(err, *reads)
+		}
+		time.Sleep(10 * time.Millisecond)
+		if d.HasUpdates() {
+			t.Fatal("journal activity did not extend the confirmation deadline")
+		}
+	})
 }
 
 func TestInterruptionWithFreshRolloutStart(t *testing.T) {

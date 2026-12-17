@@ -327,7 +327,7 @@ func (d *Driver) applyJournalTurn(turn *NativeTurn, before journalTurn) {
 	}
 }
 
-func (d *Driver) reconcileInterruption(thread *Thread, notifications []notification, before journalTurn) []notification {
+func (d *Driver) reconcileInterruption(thread *Thread, notifications []notification) []notification {
 	now := time.Now()
 	d.readAt = now.Add(30 * time.Second)
 	pending := d.interruptID
@@ -361,7 +361,6 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 	}
 	last.Status = "inProgress"
 	d.readAt = d.confirmAt
-	d.applyJournalTurn(last, before)
 	return notifications
 }
 
@@ -491,7 +490,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	if full {
 		// Collect lifecycle events through the journal read. Classify the raw
 		// response before restoring cached items, even when the journal failed.
-		notifications = d.reconcileInterruption(&out.Thread, notifications, before)
+		notifications = d.reconcileInterruption(&out.Thread, notifications)
 		// A completion read may omit a tool whose start we already observed.
 		// Retain its identity so an interrupted tool is reported as unknown.
 		if d.thread != nil {
@@ -511,6 +510,11 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 		}
 		d.thread = &out.Thread
+	}
+	if d.interruptID != "" {
+		for i := range d.thread.Turns {
+			d.applyJournalTurn(&d.thread.Turns[i], before)
+		}
 	}
 	for _, n := range notifications {
 		switch n.Method {
@@ -675,18 +679,18 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	}
 	// Commit an inferred interruption only after all reads succeeded. If new
 	// events arrived during recovery, process them on the next refresh first.
-	if full && d.divergenceReads == 0 && d.interruptID != "" && !requestedAt.Before(d.confirmAt) {
-		if notify, dirty := d.rpc.updates(); !notify && !dirty {
-			for i := range d.thread.Turns {
-				turn := &d.thread.Turns[i]
-				if turn.ID == d.interruptID && turn.Status == "inProgress" {
-					turn.Status = "interrupted"
-					snapshot = d.normalize()
-				}
+	if streamed, pending := d.rpc.watchInterruption(d.interruptID); streamed {
+		d.noteActivity(d.interruptID)
+	} else if !pending && full && d.divergenceReads == 0 && d.interruptID != "" && !requestedAt.Before(d.confirmAt) {
+		for i := range d.thread.Turns {
+			turn := &d.thread.Turns[i]
+			if turn.ID == d.interruptID && turn.Status == "inProgress" {
+				turn.Status = "interrupted"
+				snapshot = d.normalize()
 			}
-			d.interruptID = ""
-			d.readAt = time.Now().Add(30 * time.Second)
 		}
+		d.interruptID = ""
+		d.readAt = time.Now().Add(30 * time.Second)
 	}
 	snapshot.Path = path
 	snapshot.Offset = offset
