@@ -402,6 +402,49 @@ func TestInterruptionWithQueuedCompletionSkipsOfflineScan(t *testing.T) {
 	}
 }
 
+func TestInterruptionDuringMissingItemRecovery(t *testing.T) {
+	for _, want := range []session.Status{session.Running, session.Completed, session.Failed} {
+		t.Run(string(want), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			const old = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"old"}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"old","item":{"type":"AgentMessage","id":"msg","content":[{"text":"old"}]}}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}
+`
+			if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+				t.Fatal(err)
+			}
+			thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "old", Status: "completed"}, {ID: "new", Status: "interrupted"}}}
+			d, box, _ := fixtureDriver(t, &thread)
+			box.run = func(ctx context.Context, cmd string) ([]byte, error) {
+				if strings.Contains(cmd, "\noffline()\n") {
+					next := `{"type":"event_msg","payload":{"type":"task_started","turn_id":"new"}}` + "\n"
+					switch want {
+					case session.Completed:
+						next += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"new"}}` + "\n"
+					case session.Failed:
+						next += `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"new","error":{"message":"failed request"}}}` + "\n"
+					}
+					if err := os.WriteFile(path, []byte(old+next), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return exec.CommandContext(ctx, "sh", "-c", cmd).Output()
+			}
+			for i := range 3 {
+				d.readAt, d.confirmAt = time.Time{}, time.Time{}
+				s, err := d.Snapshot(t.Context(), thread.ID, nil, 0)
+				if err != nil || len(s.Turns) != 2 {
+					t.Fatal(s, err)
+				}
+				if i == 2 && (s.Turns[1].Status != want || (want == session.Failed && s.Turns[1].ErrorMessage != "failed request")) {
+					t.Fatalf("want %s, got %+v", want, s.Turns[1])
+				}
+				d.Committed()
+			}
+		})
+	}
+}
+
 func TestInterruptionAfterJournalReconnect(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	thread := Thread{ID: "thread", Path: &path, Turns: []NativeTurn{{ID: "turn", Status: "interrupted"}}}

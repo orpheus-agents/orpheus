@@ -316,7 +316,7 @@ class Compactions:
 def lifecycle(record, offset, current):
     if record.get("type") != "event_msg":
         return None
-    payload = record["payload"]
+    payload = record.get("payload", {})
     status = {
         "task_started": "inProgress",
         "task_complete": "completed",
@@ -326,7 +326,10 @@ def lifecycle(record, offset, current):
     if not status:
         return None
     turn = {"id": payload.get("turn_id") or current, "status": status, "offset": offset}
-    if status == "failed":
+    if status == "completed" and payload.get("error") is not None:
+        turn["status"] = "failed"
+        turn["error"] = payload["error"]
+    elif status == "failed":
         turn["error"] = payload
     return turn
 
@@ -459,6 +462,7 @@ def offline():
     turns, orders, outputs, completed = {}, {}, {}, set()
     tracker = Compactions(path)
     current = None
+    latest = None
     with open(path, "rb") as f:
         for sequence, line in enumerate(iter(f.readline, b"")):
             if not line.endswith(b"\n"):
@@ -473,6 +477,9 @@ def offline():
             if record.get("type") == "event_msg":
                 tid = p.get("turn_id") or current
                 kind = p.get("type")
+                event = lifecycle(record, offset, current)
+                if event:
+                    latest = event
                 if kind == "task_started":
                     current = tid
                     turns.setdefault(
@@ -491,13 +498,12 @@ def offline():
                             result = output(item, limit)
                             if result:
                                 outputs[ident] = result
-                elif kind == "error" and tid in turns:
-                    turns[tid]["error"] = p
-                    turns[tid]["status"] = "failed"
-                elif kind in ("task_complete", "turn_aborted") and tid in turns:
-                    turns[tid]["status"] = (
-                        "completed" if kind == "task_complete" else "interrupted"
-                    )
+                elif event and tid in turns:
+                    turns[tid]["status"] = event["status"]
+                    if "error" in event:
+                        turns[tid]["error"] = event["error"]
+                    else:
+                        turns[tid].pop("error", None)
             offset = f.tell()
     for tid, turn in turns.items():
         turn["items"] = sorted(
@@ -508,6 +514,7 @@ def offline():
         json.dumps(
             {
                 "turns": list(turns.values()),
+                "turn": latest,
                 "completed": sorted(completed),
                 "outputs": outputs,
                 "offset": offset,

@@ -50,6 +50,7 @@ type journalIndex struct {
 }
 type offlineHistory struct {
 	Thread
+	Turn      *journalTurn      `json:"turn"`
 	Completed []string          `json:"completed"`
 	Outputs   map[string]Output `json:"outputs"`
 	Offset    int64             `json:"offset"`

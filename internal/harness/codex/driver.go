@@ -304,7 +304,24 @@ func emptyInterruption(t NativeTurn) bool {
 	return t.Status == "interrupted" && t.CompletedAt == nil && len(t.Items) == 0
 }
 
-func (d *Driver) reconcileInterruption(thread *Thread, notifications []notification, freshStart bool) []notification {
+// A reconnect can lose notifications. Both incremental and recovery reads
+// supply the same lifecycle record. A replayed start must not extend the wait.
+func (d *Driver) applyJournalTurn(turn *NativeTurn, before journalTurn) {
+	event := d.journalTurn
+	if event.ID != turn.ID || turn.ID != d.interruptID || terminalTurn(turn.Status) {
+		return
+	}
+	if terminalTurn(event.Status) {
+		turn.Status, turn.Error = event.Status, event.Error
+		d.interruptID = ""
+		d.readAt = time.Now().Add(30 * time.Second)
+	} else if event.Status == "inProgress" && (before.ID != event.ID || before.Offset != event.Offset) {
+		d.confirmAt = time.Now().Add(time.Second)
+		d.readAt = d.confirmAt
+	}
+}
+
+func (d *Driver) reconcileInterruption(thread *Thread, notifications []notification, before journalTurn) []notification {
 	now := time.Now()
 	d.readAt = now.Add(30 * time.Second)
 	pending := d.interruptID
@@ -332,13 +349,7 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 	if missed {
 		d.rpc.markDirty()
 	}
-	// The incremental journal also covers a worker reconnect that lost the
-	// previous driver's notifications. Replaying a start must not extend the wait.
-	if d.journalTurn.ID == last.ID && terminalTurn(d.journalTurn.Status) {
-		last.Status, last.Error = d.journalTurn.Status, d.journalTurn.Error
-		return notifications
-	}
-	if pending != last.ID || missed || (freshStart && d.journalTurn.ID == last.ID) || slices.ContainsFunc(notifications, func(n notification) bool {
+	if pending != last.ID || missed || slices.ContainsFunc(notifications, func(n notification) bool {
 		var p struct {
 			Turn NativeTurn `json:"turn"`
 		}
@@ -349,6 +360,7 @@ func (d *Driver) reconcileInterruption(thread *Thread, notifications []notificat
 	last.Status = "inProgress"
 	d.interruptID = last.ID
 	d.readAt = d.confirmAt
+	d.applyJournalTurn(last, before)
 	return notifications
 }
 
@@ -471,8 +483,7 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	if full {
 		// Collect lifecycle events through the journal read. Classify the raw
 		// response before restoring cached items, even when the journal failed.
-		freshStart := d.journalTurn.Status == "inProgress" && (before.ID != d.journalTurn.ID || before.Offset != d.journalTurn.Offset)
-		notifications = d.reconcileInterruption(&out.Thread, notifications, freshStart)
+		notifications = d.reconcileInterruption(&out.Thread, notifications, before)
 		// A completion read may omit a tool whose start we already observed.
 		// Retain its identity so an interrupted tool is reported as unknown.
 		if d.thread != nil {
@@ -609,6 +620,13 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 			}
 			maps.Copy(d.outputs, history.Outputs)
 			d.mergeRecovered()
+			if history.Turn != nil && d.interruptID != "" {
+				previous := d.journalTurn
+				d.journalTurn = *history.Turn
+				for i := range d.thread.Turns {
+					d.applyJournalTurn(&d.thread.Turns[i], previous)
+				}
+			}
 			snapshot = d.normalize()
 			represented := map[string]bool{}
 			for _, turn := range snapshot.Turns {

@@ -63,6 +63,22 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(tail["turn"]["status"], status)
             self.assertEqual(tail["turn"]["offset"], offset)
 
+    def test_task_complete_with_error(self):
+        error = {"message": "failed request"}
+        records = [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}},
+            {
+                "type": "event_msg",
+                "payload": {"type": "task_complete", "turn_id": "t", "error": error},
+            },
+        ]
+        journal, end = self.read(records, mode="journal")
+        index, _ = self.read(records, mode="index", offset=end)
+        offline, _ = self.read(records)
+        for turn in (journal["turn"], index["turn"], offline["turns"][0]):
+            self.assertEqual(turn["status"], "failed")
+            self.assertEqual(turn["error"], error)
+
     def test_complete_lines_only(self):
         records = self.fixture("codex-native-history.json")["records"]
         for mode in ("journal", "offline", "index"):
