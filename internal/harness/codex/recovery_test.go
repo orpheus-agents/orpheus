@@ -210,12 +210,21 @@ null
 {"type":"event_msg","payload":{"type":"task_started"}}
 {"type":"event_msg","payload":{"type":"item_completed","item":null}}
 {"type":"response_item","payload":{"type":"function_call_output"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"null","content":null}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"file","changes":null}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"bad-escape","command":["echo"],"aggregated_output":"\ud800"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"bad-arg","command":[NaN]}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"bad-result","command":["echo"],"result":1e9999}}}
 {"type":"event_msg","timestamp":"invalid","payload":{"type":"item_started","item":{"type":"CommandExecution","id":"bad-time"}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"no-command"}}}
 {"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["echo"],"id":"surrogate","aggregated_output":"` + "\xed\xa0\x80" + `"}}}
 ` + strings.Repeat("[", 2000) + "\n" + strings.Repeat("1", 5000) + "\n"
 	const end = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}` + "\n"
-	committed := start + broken + end + "\xff\n"
+	deep := strings.Repeat("[", 2000)
+	valid := `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"cmd","command":["echo","\ud83d\ude00"]}}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"cmd","output":"` + deep + `"}}
+`
+	committed := start + broken + valid + end + "\xff\n"
 	const tail = `{"type":"event_msg"`
 	if err := os.WriteFile(path, []byte(committed+tail), 0600); err != nil {
 		t.Fatal(err)
@@ -223,7 +232,7 @@ null
 	box := &testBox{}
 	check := func(mode string, offset int64, turn *journalTurn) {
 		t.Helper()
-		if offset != int64(len(committed)) || turn == nil || turn.ID != "turn" || turn.Status != "completed" || turn.Offset != int64(len(start+broken)) {
+		if offset != int64(len(committed)) || turn == nil || turn.ID != "turn" || turn.Status != "completed" || turn.Offset != int64(len(start+broken+valid)) {
 			t.Fatalf("%s: offset %d, turn %+v", mode, offset, turn)
 		}
 	}
@@ -238,11 +247,11 @@ null
 	}
 	check("index", index.Offset, index.Turn)
 	var history offlineHistory
-	if err := readNative(t.Context(), box, "offline", path, 0, 1024, &history); err != nil {
+	if err := readNative(t.Context(), box, "offline", path, 0, 4096, &history); err != nil {
 		t.Fatal(err)
 	}
 	check("offline", history.Offset, history.Turn)
-	if len(history.Turns) != 1 || history.Turns[0].Status != "completed" || len(history.Turns[0].Items) != 0 {
-		t.Fatal(history.Turns)
+	if len(history.Turns) != 1 || history.Turns[0].Status != "completed" || len(history.Turns[0].Items) != 1 || !bytes.Contains(history.Turns[0].Items[0].Command, []byte(`\ud83d\ude00`)) || !bytes.Contains(history.Outputs["cmd"].Result, []byte(deep)) {
+		t.Fatal("valid command or text fallback lost", history.Turns)
 	}
 }

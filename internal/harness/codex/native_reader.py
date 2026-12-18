@@ -8,6 +8,7 @@ contain just the last stdout chunk. Keep this script compatible with Python 3.10
 import datetime
 import functools
 import json
+import math
 import re
 import sys
 
@@ -109,11 +110,26 @@ def output(item, limit):
     }
 
 
+def finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite number")
+    return value
+
+
+def load_json(text):
+    value = json.loads(text, parse_float=finite_number, parse_constant=finite_number)
+    # Strict byte decoding cannot catch unpaired surrogates in JSON escapes.
+    if "\\u" in text:
+        json.dumps(value, ensure_ascii=False).encode()
+    return value
+
+
 def decode_record(line):
     # Callers keep an unterminated tail for the next poll. A damaged complete
     # line must still consume its bytes in every scan, including index rebuilds.
     try:
-        record = json.loads(line.decode("utf-8"))
+        record = load_json(line.decode("utf-8"))
         if valid_record(record):
             return record
     except (ValueError, RecursionError, OverflowError, OSError):
@@ -135,7 +151,9 @@ def valid_record(record):
     event = payload.get("type")
     if kind == "response_item":
         if event == "function_call":
-            return isinstance(payload.get("name", ""), str)
+            return isinstance(payload.get("name", ""), str) and isinstance(
+                payload.get("call_id", ""), str
+            )
         if event in ("function_call_output", "custom_tool_call_output"):
             return isinstance(payload.get("call_id"), str)
     if kind == "event_msg":
@@ -144,24 +162,54 @@ def valid_record(record):
         if event == "task_started":
             return bool(turn)
         if event in ("item_started", "item_completed"):
-            item = payload.get("item")
-            if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-                return False
-            if item["type"] in ITEM_TYPES and not isinstance(item.get("id"), str):
-                return False
-            if event == "item_completed" and item["type"] == "CommandExecution":
-                command = item.get("command")
-                if not isinstance(command, (list, str)):
-                    return False
-            return valid_time(record)
+            return valid_time(record) and valid_item(payload.get("item"), event)
     return kind != "compacted" or valid_time(record)
+
+
+def valid_item(item, event):
+    if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+        return False
+    kind = item["type"]
+    if kind not in ITEM_TYPES:
+        return True
+    if not isinstance(item.get("id"), str) or not item["id"]:
+        return False
+    if kind == "CommandExecution" and event == "item_completed":
+        command = item.get("command")
+        if not isinstance(command, str) and not (
+            isinstance(command, list) and all(isinstance(v, str) for v in command)
+        ):
+            return False
+    for field in ("status", "text", "phase", "tool"):
+        if item.get(field) is not None and not isinstance(item[field], str):
+            return False
+    if item.get("exit_code") is not None and not signed_int(item["exit_code"]):
+        return False
+    if "content" in item:
+        content = item["content"]
+        if not isinstance(content, list) or not all(
+            isinstance(part, dict) and isinstance(part.get("text", ""), str)
+            for part in content
+        ):
+            return False
+    if kind == "FileChange":
+        changes = item.get("changes", {})
+        return isinstance(changes, dict) and all(
+            isinstance(change, dict) and isinstance(change.get("type"), str)
+            for change in changes.values()
+        )
+    return True
+
+
+def signed_int(value):
+    return type(value) is int and -(2**63) <= value < 2**63
 
 
 def valid_time(record):
     if not isinstance(record.get("timestamp") or "", str):
         return False
     started = item_time(record)
-    return started is None or (type(started) is int and -(2**63) <= started < 2**63)
+    return started is None or signed_int(started)
 
 
 def records_before(path, stop):
@@ -207,9 +255,9 @@ def command_outputs(path, stop, changed, limit):
             and p.get("name", "").split(".")[-1] == "write_stdin"
         ):
             try:
-                args = json.loads(p["arguments"])
+                args = load_json(p["arguments"])
                 polls[p["call_id"]] = (current, str(args["session_id"]))
-            except (KeyError, ValueError, TypeError) as _error:
+            except (KeyError, ValueError, TypeError, RecursionError) as _error:
                 continue
         elif (
             record.get("type") == "response_item"
@@ -247,10 +295,10 @@ def command_outputs(path, stop, changed, limit):
             value = value.split("\nOutput:\n", 1)[1]
         else:
             try:
-                decoded = json.loads(value)
+                decoded = load_json(value)
                 if isinstance(decoded, dict) and isinstance(decoded.get("output"), str):
                     value = decoded["output"]
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         raw = value.encode()
         state = buffers.setdefault(
