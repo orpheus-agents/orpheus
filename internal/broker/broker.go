@@ -171,6 +171,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		slog.ErrorContext(r.Context(), "Broker access lookup failed", "session_id", sid, "service", e.code, "error_type", diagnostic.Describe(err))
 		e.fail(w, 503, "unavailable")
 		return
 	}
