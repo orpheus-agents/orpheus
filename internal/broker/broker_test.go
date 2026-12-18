@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"runtime"
 	"strings"
@@ -431,6 +432,51 @@ func TestFlushBeforeHistory(t *testing.T) {
 			if mode == "chunked" && (res.Proto != "HTTP/1.1" || res.Trailer.Get("X-Complete") != "yes") {
 				t.Fatal("missing terminating chunk or trailer")
 			}
+		})
+	}
+}
+
+func TestConnectionReuseAfterBrokerRejection(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	for _, protocol := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(protocol, func(t *testing.T) {
+			h, _, tokens := fixture(t, upstream.URL)
+			server := httptest.NewUnstartedServer(h)
+			server.EnableHTTP2 = protocol == "HTTP/2.0"
+			server.StartTLS()
+			defer server.Close()
+
+			check := func(key string, status int, reuse bool) {
+				t.Helper()
+				var reused bool
+				ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+					GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+				})
+				req, err := http.NewRequestWithContext(ctx, "GET", server.URL, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if key != "" {
+					req.Header.Set("X-Test-Key", key)
+				}
+				res, err := server.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = res.Body.Close() }()
+				if _, err := io.Copy(io.Discard, res.Body); err != nil {
+					t.Fatal(err)
+				}
+				if res.Proto != protocol || res.StatusCode != status || reused != reuse {
+					t.Fatalf("got %s %d reused=%t, want %s %d reused=%t", res.Proto, res.StatusCode, reused, protocol, status, reuse)
+				}
+			}
+			check("", 401, false)
+			check(tokens["header"], 200, server.EnableHTTP2)
+			check(tokens["header"], 200, true)
 		})
 	}
 }

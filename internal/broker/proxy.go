@@ -141,7 +141,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, e *event, s co
 				e.Outcome = outcome
 				return
 			}
-			e.fail(w, status, outcome)
+			e.fail(w, r, status, outcome)
 		},
 	}
 	if r.ContentLength != 0 {

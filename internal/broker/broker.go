@@ -127,9 +127,15 @@ type event struct {
 	code    string
 }
 
-func (e *event) fail(w http.ResponseWriter, status int, outcome string) {
+func (e *event) fail(w http.ResponseWriter, r *http.Request, status int, outcome string) {
 	e.Outcome = outcome
 	e.HttpStatus = new(int16(status))
+	// An expired read deadline can cancel the HTTP/1 connection context
+	// through net/http's background read, even for a bodyless request.
+	// Keep subsequent requests off that connection.
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
 	// HTTP/1 may drain an unread body while finalizing the response. Bound
 	// that read even when the request never reached the proxy.
 	control := http.NewResponseController(w)
@@ -146,40 +152,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.finish(r.Context(), &e)
 	c, ok := h.credential(r)
 	if !ok {
-		e.fail(w, 401, "denied")
+		e.fail(w, r, 401, "denied")
 		return
 	}
 	sid, id, ok := h.key.Verify(c.value)
 	if !ok {
-		e.fail(w, 401, "denied")
+		e.fail(w, r, 401, "denied")
 		return
 	}
 	e.session, e.ServiceID = sid, id
 	e.code = h.deployment.ServiceCodeByID[id]
 	s := h.deployment.Services[e.code]
 	if s.Broker == nil {
-		e.fail(w, 403, "denied")
+		e.fail(w, r, 403, "denied")
 		return
 	}
 	if c.auth != s.Broker.Auth || (s.Broker.Header != nil && !strings.EqualFold(*s.Broker.Header, c.header)) {
-		e.fail(w, 401, "denied")
+		e.fail(w, r, 401, "denied")
 		return
 	}
 	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, Code: e.code})
 	if errors.Is(err, pgx.ErrNoRows) {
-		e.fail(w, 403, "denied")
+		e.fail(w, r, 403, "denied")
 		return
 	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "Broker access lookup failed", "session_id", sid, "service", e.code, "error_type", diagnostic.Describe(err))
-		e.fail(w, 503, "unavailable")
+		e.fail(w, r, 503, "unavailable")
 		return
 	}
 	e.RunID, e.Phase = access.RunID, access.Phase
 	e.Method, _ = h.redactor.Clean(r.Method)
 	e.RequestTarget = h.target(r.URL)
 	if !time.Now().Before(access.AccessUntil) || r.Method == http.MethodConnect || r.URL.IsAbs() || !strings.HasPrefix(r.RequestURI, "/") || len(r.Header.Values("Upgrade")) != 0 {
-		e.fail(w, 403, "denied")
+		e.fail(w, r, 403, "denied")
 		return
 	}
 	values := make(map[string]string, len(s.Credentials))
@@ -187,7 +193,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		v := os.Getenv(cred.Env)
 		if v == "" {
 			slog.ErrorContext(r.Context(), "Broker credential unavailable", "service", e.code, "env", cred.Env)
-			e.fail(w, 503, "unavailable")
+			e.fail(w, r, 503, "unavailable")
 			return
 		}
 		values[field] = v
