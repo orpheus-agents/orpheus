@@ -109,6 +109,15 @@ def output(item, limit):
     }
 
 
+def decode_record(line):
+    # Callers keep an unterminated tail for the next poll. A damaged complete
+    # line must still consume its bytes in every scan, including index rebuilds.
+    try:
+        return json.loads(line)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {"type": "invalid"}
+
+
 def records_before(path, stop):
     with open(path, "rb") as stream:
         while stream.tell() < stop:
@@ -118,7 +127,7 @@ def records_before(path, stop):
             end = stream.tell()
             if end > stop:
                 break
-            yield end - len(line), end, json.loads(line)
+            yield end - len(line), end, decode_record(line)
 
 
 def command_outputs(path, stop, changed, limit):
@@ -281,7 +290,7 @@ def paginated_history(path):
         line = f.readline()
     if not line.endswith(b"\n"):
         return False
-    record = json.loads(line)
+    record = decode_record(line)
     return (
         record.get("type") == "session_meta"
         and record.get("payload", {}).get("history_mode") == "paginated"
@@ -363,7 +372,7 @@ def journal():
             if not line or not line.endswith(b"\n"):
                 exhausted = True
                 break
-            record = json.loads(line)
+            record = decode_record(line)
             p = record.get("payload", {})
             if record["type"] == "compacted" and compactions.turn is None:
                 # A batch starting inside a turn needs its owner and prior count.
@@ -481,7 +490,7 @@ def offline():
         for sequence, line in enumerate(iter(f.readline, b"")):
             if not line.endswith(b"\n"):
                 break
-            record = json.loads(line)
+            record = decode_record(line)
             p = record.get("payload", {})
             marker = tracker.observe(record, offset)
             event = lifecycle(record, offset, current, latest)

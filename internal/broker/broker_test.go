@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
@@ -108,6 +109,27 @@ func TestBrokerLogsOmitRequestTarget(t *testing.T) {
 	}
 	if strings.Contains(line, "customer") || strings.Contains(line, "private") {
 		t.Fatalf("request target in log: %s", line)
+	}
+}
+
+func TestAccessFailureLogsOnlySafeDiagnostics(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	h, q, tokens := fixture(t, "https://example.invalid")
+	q.err = &pgconn.PgError{Code: "08006", Message: "private db error"}
+	r := httptest.NewRequest(http.MethodPost, "/private?key=private", nil)
+	r.Header.Set("X-Test-Key", tokens["header"])
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	h.Wait()
+	line := logs.String()
+	if w.Code != http.StatusServiceUnavailable || len(q.history) != 0 || !strings.Contains(line, "Broker access lookup failed") || !strings.Contains(line, "SQLSTATE=08006") || !strings.Contains(line, "session_id") {
+		t.Fatalf("unexpected access failure: status %d, logs %s", w.Code, line)
+	}
+	if strings.Contains(line, "private") || strings.Contains(line, tokens["header"]) || strings.Contains(w.Body.String(), "08006") || strings.Contains(w.Body.String(), "private") {
+		t.Fatal("sensitive access failure details disclosed")
 	}
 }
 

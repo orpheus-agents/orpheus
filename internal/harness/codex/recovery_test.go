@@ -198,3 +198,40 @@ func TestOversizedHistoryFallsBackToJournal(t *testing.T) {
 		t.Fatalf("repeated oversized thread/read: %d", *reads)
 	}
 }
+
+func TestDamagedRolloutLineDoesNotHideCompletion(t *testing.T) {
+	path := t.TempDir() + "/rollout.jsonl"
+	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
+	const broken = `{"type":"response_item","payload":{"type":"reasoning","text":"truncated` + "\n"
+	const end = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}` + "\n"
+	const committed = start + broken + end + "\xff\n"
+	const tail = `{"type":"event_msg"`
+	if err := os.WriteFile(path, []byte(committed+tail), 0600); err != nil {
+		t.Fatal(err)
+	}
+	box := &testBox{}
+	check := func(mode string, offset int64, turn *journalTurn) {
+		t.Helper()
+		if offset != int64(len(committed)) || turn == nil || turn.ID != "turn" || turn.Status != "completed" || turn.Offset != int64(len(start+broken)) {
+			t.Fatalf("%s: offset %d, turn %+v", mode, offset, turn)
+		}
+	}
+	var batch journalBatch
+	if err := readNative(t.Context(), box, "journal", path, int64(len(start)), 1024, &batch); err != nil {
+		t.Fatal(err)
+	}
+	check("journal", batch.Offset, batch.Turn)
+	var index journalIndex
+	if err := readNative(t.Context(), box, "index", path, batch.Offset, 1024, &index); err != nil {
+		t.Fatal(err)
+	}
+	check("index", index.Offset, index.Turn)
+	var history offlineHistory
+	if err := readNative(t.Context(), box, "offline", path, 0, 1024, &history); err != nil {
+		t.Fatal(err)
+	}
+	check("offline", history.Offset, history.Turn)
+	if len(history.Turns) != 1 || history.Turns[0].Status != "completed" {
+		t.Fatal(history.Turns)
+	}
+}
