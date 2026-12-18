@@ -112,36 +112,56 @@ def output(item, limit):
 def decode_record(line):
     # Callers keep an unterminated tail for the next poll. A damaged complete
     # line must still consume its bytes in every scan, including index rebuilds.
-    invalid = {"type": "invalid"}
     try:
-        record = json.loads(line)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return invalid
+        record = json.loads(line.decode("utf-8"))
+        if valid_record(record):
+            return record
+    except (ValueError, RecursionError, OverflowError, OSError):
+        # JSON limits, encoding errors and timestamps outside the OS range.
+        pass
+    return {"type": "invalid"}
+
+
+def valid_record(record):
     if not isinstance(record, dict):
-        return invalid
+        return False
     kind = record.get("type")
     payload = record.get("payload")
     if not isinstance(kind, str) or not kind or not isinstance(payload, dict):
-        return invalid
+        return False
+    turn = payload.get("turn_id")
+    if turn is not None and not isinstance(turn, str):
+        return False
     event = payload.get("type")
+    if kind == "response_item":
+        if event == "function_call":
+            return isinstance(payload.get("name", ""), str)
+        if event in ("function_call_output", "custom_tool_call_output"):
+            return isinstance(payload.get("call_id"), str)
     if kind == "event_msg":
         if not isinstance(event, str) or not event:
-            return invalid
-        if event == "task_started" and not payload.get("turn_id"):
-            return invalid
+            return False
+        if event == "task_started":
+            return bool(turn)
         if event in ("item_started", "item_completed"):
             item = payload.get("item")
             if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-                return invalid
+                return False
             if item["type"] in ITEM_TYPES and not isinstance(item.get("id"), str):
-                return invalid
-    if (
-        kind == "response_item"
-        and event in ("function_call_output", "custom_tool_call_output")
-        and not isinstance(payload.get("call_id"), str)
-    ):
-        return invalid
-    return record
+                return False
+            if event == "item_completed" and item["type"] == "CommandExecution":
+                command = item.get("command")
+                if not isinstance(command, (list, str)):
+                    return False
+            return valid_time(record)
+    return kind != "compacted" or valid_time(record)
+
+
+def valid_time(record):
+    if not isinstance(record.get("timestamp") or "", str):
+        return False
+    started = item_time(record)
+    return started is None or (type(started) is int and -(2**63) <= started < 2**63)
 
 
 def records_before(path, stop):

@@ -202,7 +202,7 @@ func TestOversizedHistoryFallsBackToJournal(t *testing.T) {
 func TestDamagedRolloutLineDoesNotHideCompletion(t *testing.T) {
 	path := t.TempDir() + "/rollout.jsonl"
 	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
-	const broken = `{"type":"response_item","payload":{"type":"reasoning","text":"truncated
+	broken := `{"type":"response_item","payload":{"type":"reasoning","text":"truncated
 null
 {}
 {"type":[],"payload":{}}
@@ -210,9 +210,12 @@ null
 {"type":"event_msg","payload":{"type":"task_started"}}
 {"type":"event_msg","payload":{"type":"item_completed","item":null}}
 {"type":"response_item","payload":{"type":"function_call_output"}}
-`
+{"type":"event_msg","timestamp":"invalid","payload":{"type":"item_started","item":{"type":"CommandExecution","id":"bad-time"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"no-command"}}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["echo"],"id":"surrogate","aggregated_output":"` + "\xed\xa0\x80" + `"}}}
+` + strings.Repeat("[", 2000) + "\n" + strings.Repeat("1", 5000) + "\n"
 	const end = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}` + "\n"
-	const committed = start + broken + end + "\xff\n"
+	committed := start + broken + end + "\xff\n"
 	const tail = `{"type":"event_msg"`
 	if err := os.WriteFile(path, []byte(committed+tail), 0600); err != nil {
 		t.Fatal(err)
@@ -239,7 +242,7 @@ null
 		t.Fatal(err)
 	}
 	check("offline", history.Offset, history.Turn)
-	if len(history.Turns) != 1 || history.Turns[0].Status != "completed" {
+	if len(history.Turns) != 1 || history.Turns[0].Status != "completed" || len(history.Turns[0].Items) != 0 {
 		t.Fatal(history.Turns)
 	}
 }
