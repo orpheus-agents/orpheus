@@ -112,10 +112,36 @@ def output(item, limit):
 def decode_record(line):
     # Callers keep an unterminated tail for the next poll. A damaged complete
     # line must still consume its bytes in every scan, including index rebuilds.
+    invalid = {"type": "invalid"}
     try:
-        return json.loads(line)
+        record = json.loads(line)
     except (json.JSONDecodeError, UnicodeDecodeError):
-        return {"type": "invalid"}
+        return invalid
+    if not isinstance(record, dict):
+        return invalid
+    kind = record.get("type")
+    payload = record.get("payload")
+    if not isinstance(kind, str) or not kind or not isinstance(payload, dict):
+        return invalid
+    event = payload.get("type")
+    if kind == "event_msg":
+        if not isinstance(event, str) or not event:
+            return invalid
+        if event == "task_started" and not payload.get("turn_id"):
+            return invalid
+        if event in ("item_started", "item_completed"):
+            item = payload.get("item")
+            if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+                return invalid
+            if item["type"] in ITEM_TYPES and not isinstance(item.get("id"), str):
+                return invalid
+    if (
+        kind == "response_item"
+        and event in ("function_call_output", "custom_tool_call_output")
+        and not isinstance(payload.get("call_id"), str)
+    ):
+        return invalid
+    return record
 
 
 def records_before(path, stop):

@@ -202,7 +202,15 @@ func TestOversizedHistoryFallsBackToJournal(t *testing.T) {
 func TestDamagedRolloutLineDoesNotHideCompletion(t *testing.T) {
 	path := t.TempDir() + "/rollout.jsonl"
 	const start = `{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}` + "\n"
-	const broken = `{"type":"response_item","payload":{"type":"reasoning","text":"truncated` + "\n"
+	const broken = `{"type":"response_item","payload":{"type":"reasoning","text":"truncated
+null
+{}
+{"type":[],"payload":{}}
+{"type":"event_msg","payload":null}
+{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":null}}
+{"type":"response_item","payload":{"type":"function_call_output"}}
+`
 	const end = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}` + "\n"
 	const committed = start + broken + end + "\xff\n"
 	const tail = `{"type":"event_msg"`

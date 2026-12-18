@@ -59,6 +59,11 @@ fields and execution behavior are unchanged.
 
 ## Reading native history
 
+Codex readers advance past a newline-terminated record with invalid UTF-8,
+malformed JSON or an invalid record envelope. They ignore that record and
+keep the byte positions of later events. A final line without a newline
+stays at the cursor until a later read sees the complete line.
+
 Full history is read only after a turn was accepted or a start operation could
 have been dispatched to the current thread. The worker uses existing start
 operations and native turn IDs; run number and execution timestamps alone are
