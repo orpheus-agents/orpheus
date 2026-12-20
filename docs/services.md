@@ -26,7 +26,10 @@ Use literals only for public settings. The client receives the URL including
 its path, the host including any port, and the secret as `HELPDESK_TOKEN`.
 With [broker delivery](service-broker.md), the client receives the broker
 origin and a signed token. Header and Bearer use one credential. Basic uses
-`username` and `password`.
+`username` and `password`. Basic usernames cannot contain a colon. Header values
+must be valid HTTP field values without surrounding whitespace. Bearer
+tokens cannot contain spaces or tabs. These checks also apply when you
+reuse a saved secret with another authentication method.
 
 List records with `GET /api/v1/services`. Use `GET`, `PATCH` or `DELETE` on
 `/api/v1/services/{id}`. Rotate one field with
@@ -52,10 +55,18 @@ The worker resolves each code again when preparing a process.
 
 ## Upgrading
 
-Migrations 42–45 move existing selections into separate tables and convert
-run events. After the column rename, old writers are incompatible. If a
-migration fails, fix the cause and resume with `migrate up`. Downgrade
-requires an empty catalog. Upgrade clients together with the server.
+Plan downtime for the schema change. Migration 43 breaks both reads and
+writes by older versions. Migration 44 moves selections and converts events.
+
+1. Stop the old API, worker and broker. Back up the database.
+2. Run `migrate up` through migration 45. If a step fails, keep processes
+   stopped, correct the cause and repeat `migrate up`.
+3. Start the updated processes and clients after all migrations succeed.
+
+To downgrade, stop all three processes. With an empty catalog, run
+`migrate down` once per version through 42 until version 41 is current.
+Then start the previous versions and their clients. A populated catalog
+blocks downgrade. Restoring a pre-upgrade backup loses subsequent writes.
 
 The catalog starts empty. File definitions still work for execution but
 are absent from the list. Create each service manually with the same code.

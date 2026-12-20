@@ -69,11 +69,15 @@ func TestLiveServiceResolution(t *testing.T) {
 	check(old, "X-New-Key", 204, "file-secret")
 	const path = "/api/v1/services"
 	body := fmt.Sprintf(`{"code":"demo","name":"Demo","description":"Example","endpoint":%q,"delivery":"broker","broker":{"auth":"header","header":"X-New-Key"},"environment":{"URL":{"from":"endpoint"}},"credentials":{"key":"TOKEN"},"secrets":{"key":"db-secret"}}`, upstream.URL)
+	assertServiceProblem(t, externalRequest(t, server, "POST", path, strings.Replace(body, "db-secret", `bad\nvalue`, 1), "", 422), "validation_error", []any{"body", "secrets", "key"})
 	service := decodeHTTP[api.ServiceDetails](t, externalRequest(t, server, "POST", path, body, "", 201))
 	uri := path + "/" + service.ID.String()
 	check(old, "X-New-Key", 403, "")
 	check(service.ID, "X-Wrong", 401, "")
+	externalRequest(t, server, "PATCH", uri, `{"secrets":{"key":"invalid\r\nvalue"}}`, "", 422)
 	check(service.ID, "X-New-Key", 204, "db-secret")
+	externalRequest(t, server, "PATCH", uri, `{"secrets":{"key":"two words"}}`, "", 200)
+	externalRequest(t, server, "PATCH", uri, `{"broker":{"auth":"bearer"}}`, "", 422)
 	externalRequest(t, server, "PATCH", uri, `{"secrets":{"key":"new-secret"}}`, "", 200)
 	check(service.ID, "X-New-Key", 204, "new-secret")
 	if _, err := s.Pool.Exec(ctx, "UPDATE secrets SET ciphertext=repeat('a',16)::bytea WHERE id=(SELECT secret_id FROM services WHERE id=$1)", service.ID); err != nil {

@@ -19,6 +19,21 @@ type BrokerConfig struct {
 	Header *string `toml:"header" json:"header,omitempty"`
 }
 
+// Validate the exact bytes that the upstream receives. Basic encodes both
+// fields together and uses the first colon to separate them.
+func (b *BrokerConfig) ValidCredential(field, value string) bool {
+	if b == nil {
+		return true
+	}
+	if b.Auth == "basic" {
+		return field != "username" || !strings.Contains(value, ":")
+	}
+	if b.Auth == "bearer" && strings.ContainsAny(value, " \t") {
+		return false
+	}
+	return httpguts.ValidHeaderFieldValue(value) && strings.Trim(value, " \t") == value
+}
+
 func validAuthHeader(name string) bool {
 	name = http.CanonicalHeaderKey(name)
 	switch name {

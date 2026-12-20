@@ -135,7 +135,9 @@ func (s *Store) writeServiceSecret(ctx context.Context, tx pgx.Tx, old, v config
 	}
 	// applyService requires a value for every added role. Without changes,
 	// equal counts therefore imply the same roles, even when destinations moved.
-	if len(changes) == 0 && old.Delivery == v.Delivery && len(old.Credentials) == len(v.Credentials) {
+	sameAuth := old.Delivery == v.Delivery && (v.Broker == nil || v.Broker.Auth == old.Broker.Auth)
+	unchanged := len(changes) == 0 && old.Delivery == v.Delivery && len(old.Credentials) == len(v.Credentials)
+	if unchanged && sameAuth {
 		return id, nil
 	}
 	values := make(map[string]string, len(v.Credentials))
@@ -156,6 +158,14 @@ func (s *Store) writeServiceSecret(ctx context.Context, tx pgx.Tx, old, v config
 		}
 	}
 	maps.Copy(values, changes)
+	for field, value := range values {
+		if !v.Broker.ValidCredential(field, value) {
+			return nil, invalidService("secrets", field)
+		}
+	}
+	if unchanged {
+		return id, nil
+	}
 	enc, err := s.serviceCipher(v.Delivery).EncryptService(v.ID, values)
 	if err != nil {
 		return nil, err
