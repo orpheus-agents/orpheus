@@ -81,7 +81,7 @@ func (h *Handler) credential(r *http.Request) (carrier, bool) {
 		// Another service can use an ordinary header as its token carrier.
 		// Leave application metadata alone, but reject ambiguous or repeated
 		// credentials before sending anything upstream.
-		if name != "Authorization" && !slices.ContainsFunc(values, token.ContainsPrefix) {
+		if name != "Authorization" && !slices.ContainsFunc(values, token.Contains) {
 			continue
 		}
 		if len(values) != 1 || c.auth != "" {

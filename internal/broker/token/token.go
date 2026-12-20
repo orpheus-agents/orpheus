@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -23,8 +24,15 @@ func ParseKey(raw string) (*Key, error) {
 
 const prefix = "orb1."
 
-// ContainsPrefix identifies candidate headers. Only Verify authenticates a token.
-func ContainsPrefix(value string) bool { return strings.Contains(value, prefix) }
+var pattern = regexp.MustCompile(regexp.QuoteMeta(prefix) + `[a-zA-Z0-9_-]{43}\.[a-zA-Z0-9_-]{43}`)
+
+// Contains identifies candidate headers, including combined credential values.
+// Only Verify authenticates a token.
+func Contains(value string) bool { return pattern.MatchString(value) }
+
+func Redact(value, replacement string) string {
+	return pattern.ReplaceAllLiteralString(value, replacement)
+}
 
 func (k *Key) mac(s string) []byte {
 	h := hmac.New(sha256.New, k.key[:])

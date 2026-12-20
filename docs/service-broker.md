@@ -9,6 +9,10 @@ one service. The broker supplies the upstream credential when forwarding.
 1. Create an independent `BROKER_ENCRYPTION_KEY` for the API and broker
    with `openssl rand -base64 32 | tr '+/' '-_'`. Keep the padding.
    Store this key outside the checkout and the shared Compose environment.
+   In Kubernetes, require the same Secret on API and broker pods. Keep it
+   off workers. Readiness covers the process, so check forwarding to a
+   database service separately. Without this key, database-backed service
+   credentials are unavailable (503) while file services continue to work.
    Direct-only installations need no extra process.
 2. Run `orpheus migrate up`. Share the same database and TOML between the
    API, worker and `orpheus broker`.

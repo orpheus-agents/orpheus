@@ -230,6 +230,7 @@ func TestDenied(t *testing.T) {
 	}
 	check(401, "", nil)
 	check(401, valid+"x", nil)
+	check(401, valid, func(r *http.Request) { r.Header.Set("Referer", "https://example.test/"+tokens["bearer"]) })
 	check(401, tokens["bearer"], nil)
 	check(401, valid, func(r *http.Request) { r.Header.Add("X-Test-Key", valid) })
 	check(401, valid, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tokens["bearer"]) })
@@ -637,6 +638,7 @@ func TestHeaderScope(t *testing.T) {
 		r := httptest.NewRequest("GET", "/items", nil)
 		r.Header.Set("Authorization", "Bearer "+tokens["bearer"])
 		r.Header["Accept"] = tc.values
+		r.Header.Set("Referer", "https://example.test/orb1.settings")
 		w := httptest.NewRecorder()
 		scoped.ServeHTTP(w, r)
 		if w.Code != tc.want {
