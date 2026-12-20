@@ -4,6 +4,10 @@ Create a service in **Settings → Services** or with `POST /api/v1/services`.
 Use a stable code in workflows. The API assigns a UUID and never returns
 secret values. Only trusted operators should have write access. An editor
 can redirect a saved credential or deliver it directly to the sandbox.
+Service settings use the same access rules as profiles and accounts. In
+`anonymous` mode anyone with access can edit services. Use that mode only
+in isolated, trusted environments. Origin and CSRF checks do not identify
+the operator.
 
 ```json
 {
@@ -27,9 +31,10 @@ Use literals only for public settings. The client receives the URL including
 its path, the host including any port, and the secret as `HELPDESK_TOKEN`.
 With [broker delivery](service-broker.md), the client receives the broker
 origin and a signed token. Header and Bearer use one credential. Basic uses
-`username` and `password`. Basic usernames cannot contain a colon. Header values
+`username` and `password`. Basic rejects ASCII control characters in both fields
+and colons in usernames. Header values
 must be valid HTTP field values without surrounding whitespace. Bearer
-tokens cannot contain spaces or tabs. These checks also apply when you
+tokens must follow RFC 6750 section 2.1. These checks also apply when you
 reuse a saved secret with another authentication method.
 
 List records with `GET /api/v1/services`. Use `GET`, `PATCH` or `DELETE` on
@@ -55,6 +60,10 @@ deleted services have a null ID. Events retain their original snapshots.
 The worker resolves each code again when preparing a process.
 
 ## Upgrading
+
+Before upgrading, check credential field names in TOML. Rename any
+whitespace-only field to a nonblank role such as `key`. Preserve its
+environment assignment. Invalid definitions prevent startup.
 
 Plan downtime for the schema change. Migration 43 breaks both reads and
 writes by older versions. Migration 44 moves selections and converts events.

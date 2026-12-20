@@ -2756,7 +2756,7 @@ paths:
         post:
             operationId: create_service
             summary: Create a service
-            description: The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+            description: The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
             requestBody:
                 required: true
                 content:

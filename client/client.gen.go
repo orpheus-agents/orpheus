@@ -3412,7 +3412,7 @@ type ClientInterface interface {
 
 	// CreateServiceWithBody Create a service
 	//
-	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -3421,7 +3421,7 @@ type ClientInterface interface {
 
 	// CreateService Create a service
 	//
-	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -4048,7 +4048,7 @@ func (c *Client) GetServices(ctx context.Context, reqEditors ...RequestEditorFn)
 
 // CreateServiceWithBody Create a service
 //
-// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4067,7 +4067,7 @@ func (c *Client) CreateServiceWithBody(ctx context.Context, contentType string, 
 
 // CreateService Create a service
 //
-// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -7395,7 +7395,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateServiceWithBodyWithResponse Create a service
 	//
-	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -7404,7 +7404,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateServiceWithResponse Create a service
 	//
-	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -10785,7 +10785,7 @@ func (c *ClientWithResponses) GetServicesWithResponse(ctx context.Context, reqEd
 
 // CreateServiceWithBodyWithResponse Create a service
 //
-// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -10800,7 +10800,7 @@ func (c *ClientWithResponses) CreateServiceWithBodyWithResponse(ctx context.Cont
 
 // CreateServiceWithResponse Create a service
 //
-// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. Credentials are write-only.
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
