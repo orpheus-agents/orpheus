@@ -35,7 +35,7 @@ func TestHTTPMetricsBoundary(t *testing.T) {
 		name, method, path, body, contentType, token, route, metricMethod string
 		status                                                            int
 	}{
-		{name: "success", method: "GET", path: "/api/v1/services", token: "key", route: "/api/v1/services", status: 200},
+		{name: "success", method: "GET", path: "/api/v1/credential-stores", token: "key", route: "/api/v1/credential-stores", status: 200},
 		{name: "openapi", method: "GET", path: "/openapi.json?private=value", route: "/openapi.json", status: 200},
 		{name: "auth session", method: "GET", path: "/api/v1/auth/session", route: "/api/v1/auth/session", status: 200},
 		{name: "login", method: "GET", path: "/auth/login", route: "/auth/login", status: 404},

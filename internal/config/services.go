@@ -45,8 +45,6 @@ type serviceDefinition[V any] struct {
 	Environment map[string]V                `toml:"environment"`
 }
 
-type Service serviceDefinition[DirectValue]
-
 func validEnvName(name string) bool {
 	return envName.MatchString(name) && !slices.Contains(reserved, name)
 }
@@ -68,19 +66,14 @@ func parseServices(raw map[string]serviceDefinition[any]) (map[string]Service, e
 	services := make(map[string]Service, len(raw))
 	for _, code := range slices.Sorted(maps.Keys(raw)) {
 		r := raw[code]
-		s := Service{ID: r.ID, Broker: r.Broker, Name: strings.TrimSpace(r.Name), Description: strings.TrimSpace(r.Description), Delivery: r.Delivery, Endpoint: r.Endpoint, Credentials: r.Credentials, Environment: make(map[string]DirectValue, len(r.Environment))}
-		if !serviceCode.MatchString(code) || s.Name == "" || s.Description == "" || !validEndpoint(s.Endpoint) || len(r.Environment) == 0 {
-			return nil, fmt.Errorf("invalid service %q: code, name, description, HTTP(S) endpoint and environment are required", code)
-		}
-		for field, c := range s.Credentials {
-			if field == "" || !validEnvName(c.Env) || !validEnvName(c.destination()) {
-				return nil, fmt.Errorf("invalid credential %q in service %q", field, code)
+		s := Service{Code: code, ID: r.ID, Broker: r.Broker, Name: strings.TrimSpace(r.Name), Description: strings.TrimSpace(r.Description), Delivery: r.Delivery, Endpoint: r.Endpoint, Credentials: make(map[string]string), Environment: make(map[string]DirectValue, len(r.Environment))}
+		for field, c := range r.Credentials {
+			if !validEnvName(c.Env) {
+				return nil, fmt.Errorf("invalid credential source in service %q", code)
 			}
+			s.Credentials[field] = c.destination()
 		}
 		for name, value := range r.Environment {
-			if !validEnvName(name) {
-				return nil, fmt.Errorf("invalid environment name %q in service %q", name, code)
-			}
 			switch v := value.(type) {
 			case string:
 				if !strings.ContainsRune(v, 0) {
@@ -96,8 +89,8 @@ func parseServices(raw map[string]serviceDefinition[any]) (map[string]Service, e
 			}
 			return nil, fmt.Errorf("invalid environment assignment %q in service %q", name, code)
 		}
-		if !s.validBroker() {
-			return nil, fmt.Errorf("invalid delivery or broker settings for service %q", code)
+		if err := s.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid service %q: %w", code, err)
 		}
 		services[code] = s
 	}
@@ -107,20 +100,22 @@ func parseServices(raw map[string]serviceDefinition[any]) (map[string]Service, e
 func (s Service) EnvNames() []string {
 	names := slices.Collect(maps.Keys(s.Environment))
 	for _, c := range s.Credentials {
-		names = append(names, c.destination())
+		names = append(names, c)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
 func (p Deployment) EnvironmentAllowlist(explicit []string) []string {
-	names := slices.DeleteFunc(slices.Clone(explicit), func(ref string) bool { return p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" })
-	for _, s := range p.Services {
+	names := slices.DeleteFunc(slices.Clone(explicit), func(ref string) bool {
+		return p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" || ref == "BROKER_ENCRYPTION_KEY"
+	})
+	for code, s := range p.Services {
 		if s.Broker != nil {
 			continue
 		}
-		for _, c := range s.Credentials {
-			names = append(names, c.Env)
+		for _, c := range p.FileSources[code] {
+			names = append(names, c)
 		}
 	}
 	slices.Sort(names)
@@ -174,7 +169,7 @@ func (p Deployment) resolveLevel(in EnvironmentInput, shadow map[string]string, 
 	out := make(map[string]string)
 	owners := make(map[string]string)
 	assign := func(name, value, ref, owner string, credential bool) error {
-		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" {
+		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" || ref == "BROKER_ENCRYPTION_KEY" {
 			return fmt.Errorf("%s: worker ENV %q is reserved for the broker", owner, ref)
 		}
 		if _, ok := shadow[name]; ok {
@@ -247,7 +242,7 @@ func (p Deployment) resolveLevel(in EnvironmentInput, shadow map[string]string, 
 					if s.Broker.Auth == "basic" && field == "username" {
 						continue
 					}
-					if replacement, replaced := shadow[c.destination()]; !replaced || replacement == signed {
+					if replacement, replaced := shadow[c]; !replaced || replacement == signed {
 						return nil, fmt.Errorf("cannot override broker endpoint %q for %q", name, code)
 					}
 				}
@@ -258,14 +253,27 @@ func (p Deployment) resolveLevel(in EnvironmentInput, shadow map[string]string, 
 		}
 		for _, field := range slices.Sorted(maps.Keys(s.Credentials)) {
 			c := s.Credentials[field]
-			val, ref := "", c.Env
+			if _, ok := shadow[c]; ok {
+				continue
+			}
+			val, ref := "", p.FileSources[code][field]
 			if s.Broker != nil {
 				val, ref = signed, ""
 				if s.Broker.Auth == "basic" && field == "username" {
 					val = "broker"
 				}
 			}
-			if err := assign(c.destination(), val, ref, "service "+code+".credentials."+field, true); err != nil {
+			if s.Broker == nil && ref == "" {
+				if p.DirectValues == nil {
+					return nil, errors.New("service credentials unavailable")
+				}
+				values, err := p.DirectValues(code)
+				if err != nil || values[field] == "" {
+					return nil, errors.New("service credentials unavailable")
+				}
+				val = values[field]
+			}
+			if err := assign(c, val, ref, "service "+code+".credentials."+field, true); err != nil {
 				return nil, err
 			}
 		}

@@ -10,12 +10,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
+	"github.com/orpheus-agents/orpheus/internal/secret"
 	"golang.org/x/net/http/httpguts"
 )
 
 type BrokerConfig struct {
-	Auth   string  `toml:"auth"`
-	Header *string `toml:"header"`
+	Auth   string  `toml:"auth" json:"auth"`
+	Header *string `toml:"header" json:"header,omitempty"`
 }
 
 func validAuthHeader(name string) bool {
@@ -49,7 +50,7 @@ func (s Service) validBroker() bool {
 	case "basic":
 		u, uok := s.Credentials["username"]
 		p, pok := s.Credentials["password"]
-		return s.Broker.Header == nil && len(s.Credentials) == 2 && uok && pok && u.destination() != p.destination()
+		return s.Broker.Header == nil && len(s.Credentials) == 2 && uok && pok && u != p
 	}
 	return false
 }
@@ -63,8 +64,8 @@ func (p *Deployment) indexServices() error {
 		}
 		p.ServiceCodeByID[s.ID] = code
 		if s.Broker != nil {
-			for _, c := range s.Credentials {
-				p.brokerSources[c.Env] = true
+			for _, c := range p.FileSources[code] {
+				p.brokerSources[c] = true
 			}
 		}
 	}
@@ -72,8 +73,8 @@ func (p *Deployment) indexServices() error {
 		if s.Broker != nil {
 			continue
 		}
-		for _, c := range s.Credentials {
-			if p.brokerSources[c.Env] {
+		for _, c := range p.FileSources[code] {
+			if p.brokerSources[c] {
 				return fmt.Errorf("direct service %q uses a broker credential", code)
 			}
 		}
@@ -82,7 +83,7 @@ func (p *Deployment) indexServices() error {
 }
 
 func (p *Deployment) setupWorker() error {
-	if len(p.brokerSources) == 0 {
+	if len(p.brokerSources) == 0 && os.Getenv("BROKER_PUBLIC_URL") == "" && os.Getenv("BROKER_SIGNING_KEY") == "" {
 		return nil
 	}
 	origin := os.Getenv("BROKER_PUBLIC_URL")
@@ -93,4 +94,16 @@ func (p *Deployment) setupWorker() error {
 	p.origin = u
 	p.signer, err = token.ParseKey(os.Getenv("BROKER_SIGNING_KEY"))
 	return err
+}
+
+func BrokerCipher() (*secret.Cipher, error) {
+	raw := os.Getenv("BROKER_ENCRYPTION_KEY")
+	if raw == "" {
+		return nil, nil
+	}
+	c, err := secret.New(raw)
+	if err != nil {
+		return nil, fmt.Errorf("BROKER_ENCRYPTION_KEY: %w", err)
+	}
+	return c, nil
 }

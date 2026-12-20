@@ -19,6 +19,7 @@ services:
       - path: .env
         required: false
     environment:
+      BROKER_ENCRYPTION_KEY: ${BROKER_ENCRYPTION_KEY:-}
       DATABASE_URL: postgres://orpheus:orpheus@db:5432/orpheus
       ORPHEUS_CONFIG_FILE: /etc/orpheus/orpheus.toml
       AGENTBOX_API_KEY: ${AGENTBOX_API_KEY:-}
@@ -49,6 +50,7 @@ services:
       - path: .env
         required: false
     environment:
+      BROKER_ENCRYPTION_KEY: ""
       DATABASE_URL: postgres://orpheus:orpheus@db:5432/orpheus
       ORPHEUS_CONFIG_FILE: /etc/orpheus/orpheus.toml
       AGENTBOX_API_KEY: ${AGENTBOX_API_KEY:-}

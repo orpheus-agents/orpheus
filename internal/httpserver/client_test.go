@@ -10,8 +10,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/orpheus-agents/orpheus/internal/config"
-
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/client"
 	"github.com/orpheus-agents/orpheus/internal/session"
@@ -32,9 +30,15 @@ func TestGeneratedClientAgainstServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Deployment.Services = map[string]config.Service{"registry": {Name: "Registry", Description: "Images", Credentials: map[string]config.DirectCredential{"password": {Env: "WORKER_TOKEN", As: new("REGISTRY_TOKEN")}}}}
+	registered, err := c.CreateServiceWithResponse(t.Context(), json.RawMessage(`{"code":"registry","name":"Registry","description":"Images","delivery":"direct","endpoint":"https://test.invalid","environment":{"URL":{"from":"endpoint"}},"credentials":{"password":"REGISTRY_TOKEN"},"secrets":{"password":"test-value"}}`))
+	if err != nil || registered.JSON201 == nil {
+		t.Fatal(registered, err)
+	}
+	matches := func(refs []client.ServiceRef) bool {
+		return len(refs) == 1 && refs[0].Code == "registry" && refs[0].ID != nil && *refs[0].ID == registered.JSON201.ID
+	}
 	catalog, err := c.GetServicesWithResponse(t.Context())
-	if err != nil || catalog.JSON200 == nil || len(catalog.JSON200.Items) != 1 || !slices.Equal(catalog.JSON200.Items[0].EnvNames, []string{"REGISTRY_TOKEN"}) {
+	if err != nil || catalog.JSON200 == nil || len(catalog.JSON200.Items) != 1 || !slices.Equal(catalog.JSON200.Items[0].EnvNames, []string{"REGISTRY_TOKEN", "URL"}) {
 		t.Fatal(catalog, err)
 	}
 	params := &client.CreateSessionParams{IdempotencyKey: new(uuid.NewString())}
@@ -76,7 +80,7 @@ func TestGeneratedClientAgainstServer(t *testing.T) {
 	if err != nil || got.JSON200 == nil || got.JSON200.ID != a.SessionID || got.JSON200.Configuration.Agent.Instructions != "profile instruction" {
 		t.Fatalf("session: %#v %v", got, err)
 	}
-	if !slices.Equal(got.JSON200.Configuration.Sandbox.Services, []string{"registry"}) || len(got.JSON200.Configuration.Sandbox.EnvFrom) != 0 {
+	if !matches(got.JSON200.Configuration.Sandbox.Services) || len(got.JSON200.Configuration.Sandbox.EnvFrom) != 0 {
 		t.Fatal(got.JSON200.Configuration.Sandbox)
 	}
 	if got.JSON200.LastRunCreatedAt.IsZero() {
@@ -124,7 +128,7 @@ func TestGeneratedClientAgainstServer(t *testing.T) {
 		t.Fatalf("run: %#v %v", run, err)
 	}
 	for _, v := range []client.Run{*run.JSON200, runs.JSON200.Items[0], all.JSON200.Items[0]} {
-		if !slices.Equal(v.Services, []string{"registry"}) || v.EnvFrom == nil || len(v.EnvFrom) != 0 || v.HarnessEnvNames != nil {
+		if !matches(v.Services) || v.EnvFrom == nil || len(v.EnvFrom) != 0 || v.HarnessEnvNames != nil {
 			t.Fatal(v)
 		}
 	}
@@ -138,7 +142,7 @@ func TestGeneratedClientAgainstServer(t *testing.T) {
 		if err != nil || event.Type != client.RunUpdated {
 			continue
 		}
-		if !slices.Equal(event.Data.Services, []string{"registry"}) || event.Data.HarnessEnvNames != nil {
+		if !matches(event.Data.Services) || event.Data.HarnessEnvNames != nil {
 			t.Fatal(event)
 		}
 		foundRun = true

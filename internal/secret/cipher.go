@@ -23,7 +23,7 @@ type Value struct {
 func New(key string) (*Cipher, error) {
 	raw, err := base64.URLEncoding.DecodeString(key)
 	if err != nil || len(raw) != 32 {
-		return nil, errors.New("ENV_ENCRYPTION_KEY must be a base64url encoded 32-byte key")
+		return nil, errors.New("expected a base64url encoded 32-byte key")
 	}
 	block, err := aes.NewCipher(raw)
 	if err != nil {
@@ -109,4 +109,21 @@ func (c *Cipher) decrypt(aad []byte, value *Value) (map[string]string, error) {
 		return nil, errors.New("invalid encrypted environment")
 	}
 	return values, nil
+}
+
+func serviceAAD(id uuid.UUID) []byte {
+	return append([]byte("orpheus-service-v1\x00"), id[:]...)
+}
+
+func (c *Cipher) EncryptService(id uuid.UUID, values map[string]string) (*Value, error) {
+	if c == nil {
+		return nil, errors.New("missing service encryption key")
+	}
+	return c.encrypt(serviceAAD(id), values)
+}
+func (c *Cipher) DecryptService(id uuid.UUID, v *Value) (map[string]string, error) {
+	if c == nil {
+		return nil, errors.New("missing service encryption key")
+	}
+	return c.decrypt(serviceAAD(id), v)
 }

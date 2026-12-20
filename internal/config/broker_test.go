@@ -73,3 +73,24 @@ func TestBrokerConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestBrokerWithoutFileServices(t *testing.T) {
+	t.Setenv("BROKER_SIGNING_KEY", base64.URLEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv("BROKER_PUBLIC_URL", "https://broker.example")
+	p := Deployment{}
+	if err := p.setupWorker(); err != nil {
+		t.Fatal(err)
+	}
+	p.Services = map[string]Service{"db": {ID: uuid.New(), Endpoint: "https://upstream.example/path", Delivery: "broker", Broker: &BrokerConfig{Auth: "bearer"}, Environment: map[string]DirectValue{"URL": {From: "endpoint"}}, Credentials: map[string]string{"key": "TOKEN"}}}
+	env, err := p.ResolveEnvironment(EnvironmentInput{SessionID: uuid.New(), Services: []string{"db"}}, EnvironmentInput{}, nil)
+	if err != nil || env["URL"] != "https://broker.example/path" || env["TOKEN"] == "" {
+		t.Fatal("broker missing", err)
+	}
+	t.Setenv("BROKER_ENCRYPTION_KEY", "invalid-key-material")
+	if _, err := BrokerCipher(); err == nil || !strings.Contains(err.Error(), "BROKER_ENCRYPTION_KEY") || strings.Contains(err.Error(), "invalid-key-material") {
+		t.Fatal("invalid diagnostic")
+	}
+	if validEnvName("BROKER_ENCRYPTION_KEY") || len(p.EnvironmentAllowlist([]string{"BROKER_ENCRYPTION_KEY"})) != 0 {
+		t.Fatal("broker encryption key exposed")
+	}
+}

@@ -4,10 +4,12 @@ Explicit session and run environment maps are stored as AES-256-GCM payloads
 in `secrets`, referenced by `sessions.env_secret_id` and `runs.env_secret_id`.
 An empty map creates neither a secret nor a reference. Values are immutable.
 The encryption key is `ENV_ENCRYPTION_KEY`, required by both API and worker.
-The worker reads direct service credentials from its own environment at process
-launch. The deployment TOML maps those sources to client ENV names. Service
-selections store only codes. Explicit `env_from` stores the client-requested
-worker references. Run and hook history records delivered names without values.
+Direct service credentials and account keys use the same key. Broker
+credentials use an independent `BROKER_ENCRYPTION_KEY` on the API and broker.
+Back up both keys separately from the database. Each service authenticates
+`orpheus-service-v1\0` followed by its UUID. A delivery change re-encrypts
+retained values under the destination key. The service and secret change
+in one transaction.
 
 Session payloads authenticate the session UUID. Run payloads authenticate
 `orpheus-run-env-v1\0`, the session UUID, and the run UUID. Moving a reference to
@@ -25,13 +27,14 @@ data fails the run or hook.
 
 ## Integrity checks
 
-Each secret must be referenced by a session or run. This read-only query must
-return zero:
+This query should return zero orphaned secrets.
 
 ```sql
 SELECT count(*) AS orphan_secrets FROM secrets x
 WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.env_secret_id = x.id)
-  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.env_secret_id = x.id);
+  AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.env_secret_id = x.id)
+  AND NOT EXISTS (SELECT 1 FROM llm_accounts a WHERE a.api_key_secret_id = x.id)
+  AND NOT EXISTS (SELECT 1 FROM services v WHERE v.secret_id = x.id);
 ```
 
 This checks references, not ciphertext authentication or the encryption key.

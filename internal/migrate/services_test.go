@@ -119,3 +119,61 @@ func TestDirectServiceMigrationUsesEachHistoricalSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestServiceCatalogMigration(t *testing.T) {
+	ctx := t.Context()
+	pool := testutil.DatabaseAt(t, 41)
+	db := stdlib.OpenDB(*pool.Config().ConnConfig)
+	defer func() { _ = db.Close() }()
+	provider, err := migrate.Provider(db, "../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(query string) {
+		t.Helper()
+		var ok bool
+		if err := pool.QueryRow(ctx, query).Scan(&ok); err != nil || !ok {
+			t.Fatal(query, err)
+		}
+	}
+	exec(`INSERT INTO sessions(id,configuration) VALUES
+ (md5('old')::uuid,'{"public":{"sandbox":{"env_from":["A"],"services":["shared","unknown"]}}}'),
+ (md5('empty')::uuid,'{"public":{"sandbox":{}}}');
+ INSERT INTO runs(id,session_id,number,services) SELECT id,id,1,CASE WHEN id=md5('old')::uuid THEN '["shared","shared"]' ELSE '[]' END::jsonb FROM sessions;
+ INSERT INTO session_events(session_id,sequence,type,data) VALUES(md5('old')::uuid,1,'run.updated','{"services":["event-only","shared"],"env_names":["A"]}')`)
+	if _, err := provider.UpTo(ctx, 45); err == nil {
+		t.Fatal("duplicate selection accepted")
+	}
+	check("SELECT count(*)=0 FROM session_services")
+	if _, err := pool.Exec(ctx, "INSERT INTO runs(id,session_id,number,services) VALUES(md5('new')::uuid,md5('old')::uuid,2,'[]')"); err == nil {
+		t.Fatal("legacy insert succeeded")
+	}
+	exec(`UPDATE runs SET services_legacy='["shared"]' WHERE id=md5('old')::uuid`)
+	for range 2 {
+		if _, err := provider.UpTo(ctx, 45); err != nil {
+			t.Fatal(err)
+		}
+		check(`SELECT count(*)=2 AND count(service_id)=0 FROM session_services`)
+		check(`SELECT count(*)=1 AND min(service_code)='shared' AND count(service_id)=0 FROM run_services`)
+		check(`SELECT configuration#>'{public,sandbox}'='{"env_from":["A"]}' FROM sessions WHERE id=md5('old')::uuid`)
+		check(`SELECT data='{"services":[{"code":"event-only","id":null},{"code":"shared","id":null}],"env_names":["A"]}' FROM session_events WHERE sequence=1`)
+		exec(`INSERT INTO services(id,code,name,description,endpoint,delivery,credentials,environment) VALUES(md5('active')::uuid,'active','a','a','https://a.test','direct','{}','{"A":"X"}')`)
+		if _, err := provider.DownTo(ctx, 41); err == nil {
+			t.Fatal("lost populated catalog")
+		}
+		check("SELECT count(*)=1 FROM services")
+		exec("DELETE FROM services")
+		if _, err := provider.DownTo(ctx, 41); err != nil {
+			t.Fatal(err)
+		}
+		check(`SELECT services='["shared"]' FROM runs WHERE id=md5('old')::uuid`)
+		check(`SELECT configuration#>'{public,sandbox,services}'='["shared","unknown"]' FROM sessions WHERE id=md5('old')::uuid`)
+		check(`SELECT data->'services'='["event-only","shared"]' FROM session_events WHERE sequence=1`)
+	}
+}

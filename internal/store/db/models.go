@@ -177,9 +177,14 @@ type Run struct {
 	TotalTokens           int64           `json:"total_tokens"`
 	CachedInputTokens     int64           `json:"cached_input_tokens"`
 	ReasoningOutputTokens int64           `json:"reasoning_output_tokens"`
-	Services              []string        `json:"services"`
 	EnvSecretID           *uuid.UUID      `json:"env_secret_id"`
 	HarnessLaunchID       *uuid.UUID      `json:"harness_launch_id"`
+}
+
+type RunService struct {
+	RunID       uuid.UUID  `json:"run_id"`
+	ServiceCode string     `json:"service_code"`
+	ServiceID   *uuid.UUID `json:"service_id"`
 }
 
 type Secret struct {
@@ -187,6 +192,21 @@ type Secret struct {
 	Nonce      []byte    `json:"nonce"`
 	Ciphertext []byte    `json:"ciphertext"`
 	CreatedAt  time.Time `json:"created_at"`
+}
+
+type Service struct {
+	ID          uuid.UUID       `json:"id"`
+	Code        string          `json:"code"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Endpoint    string          `json:"endpoint"`
+	Delivery    string          `json:"delivery"`
+	Broker      json.RawMessage `json:"broker"`
+	Environment json.RawMessage `json:"environment"`
+	Credentials json.RawMessage `json:"credentials"`
+	SecretID    *uuid.UUID      `json:"secret_id"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 type Session struct {
@@ -227,6 +247,12 @@ type SessionEvent struct {
 	Type      string          `json:"type"`
 	CreatedAt time.Time       `json:"created_at"`
 	Data      json.RawMessage `json:"data"`
+}
+
+type SessionService struct {
+	SessionID   uuid.UUID  `json:"session_id"`
+	ServiceCode string     `json:"service_code"`
+	ServiceID   *uuid.UUID `json:"service_id"`
 }
 
 type Template struct {

@@ -21,11 +21,11 @@ SELECT r.id AS run_id, CASE
     WHEN s.sandbox_state <> 'ready' THEN NULL
     WHEN h.id IS NOT NULL THEN
       CASE WHEN h.deadline_at > now() AND h.stop_reason IS NULL AND (r.cancel_requested_at IS NULL OR h.name = 'after_run')
-        AND (coalesce(s.configuration #> '{public,sandbox,services}', '[]'::jsonb) @> jsonb_build_array($1::text)
-          OR (h.name IN ('before_run','after_run') AND r.services @> jsonb_build_array($1::text)))
+        AND (EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = $1::text)
+          OR (h.name IN ('before_run','after_run') AND EXISTS (SELECT FROM run_services WHERE run_id = r.id AND service_code = $1::text)))
       THEN h.deadline_at END
     WHEN r.status IN ('starting','running') AND r.cancel_requested_at IS NULL AND r.agent_status IS NULL
-      AND s.configuration #> '{public,sandbox,services}' @> jsonb_build_array($1::text)
+      AND EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = $1::text)
     THEN CASE WHEN r.execution_started_at IS NOT NULL THEN CASE WHEN r.deadline_at > now() THEN r.deadline_at END
       WHEN r.status = 'starting' THEN (
         SELECT o.attempted_at + interval '5 minutes' FROM operations o

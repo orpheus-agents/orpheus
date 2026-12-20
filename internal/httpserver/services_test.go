@@ -1,3 +1,5 @@
+//go:build integration
+
 package httpserver
 
 import (
@@ -6,14 +8,11 @@ import (
 	"testing"
 
 	"github.com/orpheus-agents/orpheus/internal/config"
-	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
 func TestServicesCatalog(t *testing.T) {
-	s := &store.Store{Settings: config.DefaultSettings(), Deployment: config.Deployment{Services: map[string]config.Service{
-		"z": {Name: "Last", Description: "Last service", Credentials: map[string]config.DirectCredential{"z": {Env: "WORKER_TOKEN", As: new("Z")}, "a": {Env: "A"}}},
-		"a": {Name: "First", Description: "First service", Credentials: map[string]config.DirectCredential{"a": {Env: "A"}}},
-	}}}
+	_, s := testServer(t)
+	s.Deployment.Services = map[string]config.Service{"toml": {}}
 	s.Settings.PublicAPIKeys = []string{"key"}
 	s.Settings.BrowserAuth.Mode = "anonymous"
 	handler, err := Handler(s, t.Context(), NewHTTPMetrics())
@@ -36,10 +35,6 @@ func TestServicesCatalog(t *testing.T) {
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal(w.Code, w.Body.String())
 		}
-		assertCatalogJSON(t, w.Body.Bytes(), `{"items":[{"code":"a","name":"First","description":"First service","env_names":["A"]},{"code":"z","name":"Last","description":"Last service","env_names":["A","Z"]}]}`)
+		assertCatalogJSON(t, w.Body.Bytes(), `{"items":[]}`)
 	}
-	clear(s.Deployment.Services)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/services", nil))
-	assertCatalogJSON(t, w.Body.Bytes(), `{"items":[]}`)
 }

@@ -6,8 +6,9 @@ one service. The broker supplies the upstream credential when forwarding.
 
 ## Setup
 
-1. Give **every** service a unique, nonzero UUID in TOML before upgrading.
-   Keep the UUID when changing endpoints or credentials. Never reuse IDs.
+1. Create an independent `BROKER_ENCRYPTION_KEY` for the API and broker
+   with `openssl rand -base64 32 | tr '+/' '-_'`. Keep the padding.
+   Store this key outside the checkout and the shared Compose environment.
    Direct-only installations need no extra process.
 2. Run `orpheus migrate up`. Share the same database and TOML between the
    API, worker and `orpheus broker`.
@@ -32,7 +33,9 @@ one service. The broker supplies the upstream credential when forwarding.
    Both listeners accept the same host and port settings as `serve`.
    They close idle connections after 90 seconds. Configure your proxy to retire
    idle upstream connections sooner, for example after 60 seconds.
-5. Provide upstream credentials to the broker. Keep their source names out
+5. Save upstream credentials in [service settings](services.md). For
+   file definitions only, provide upstream credentials to the broker as
+   environment variables as in the example below. Keep their source names out
    of direct services, `HARNESS_ENV_ALLOWLIST` and manual `env_from`. A missing
    credential causes 503 for requests to that service.
 6. In Kubernetes, allow at least ten seconds after the `preStop` hook for

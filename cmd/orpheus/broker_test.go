@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/internal/broker"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/config"
@@ -77,10 +78,10 @@ func TestBrokerDrainsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := uuid.New()
-	deployment := config.Deployment{ServiceCodeByID: map[uuid.UUID]string{id: "demo"}, Services: map[string]config.Service{
-		"demo": {ID: id, Endpoint: upstream.URL, Delivery: "broker", Broker: &config.BrokerConfig{Auth: "bearer"}, Credentials: map[string]config.DirectCredential{"key": {Env: "UPSTREAM_TOKEN"}}},
+	deployment := config.Deployment{FileSources: map[string]map[string]string{"demo": {"key": "UPSTREAM_TOKEN"}}, ServiceCodeByID: map[uuid.UUID]string{id: "demo"}, Services: map[string]config.Service{
+		"demo": {ID: id, Endpoint: upstream.URL, Delivery: "broker", Broker: &config.BrokerConfig{Auth: "bearer"}, Credentials: map[string]string{"key": "UPSTREAM_TOKEN"}},
 	}}
-	handler := broker.New(deployment, key, history)
+	handler := broker.New(deployment, key, history, nil)
 	server := brokerServer("127.0.0.1:0", handler, 20*time.Millisecond)
 	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", server.Addr)
 	if err != nil {
@@ -119,4 +120,8 @@ func TestBrokerDrainsHistory(t *testing.T) {
 	default:
 		t.Fatal("shutdown returned before recording stream history")
 	}
+}
+
+func (shutdownHistory) BrokerService(context.Context, db.BrokerServiceParams) (db.BrokerServiceRow, error) {
+	return db.BrokerServiceRow{}, pgx.ErrNoRows
 }

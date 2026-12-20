@@ -63,6 +63,7 @@ func TestSessionViewsBatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := session.Session{AllowMultipleRuns: record.AllowMultipleRuns, Usage: record.Usage(), Namespace: record.Namespace, ExternalKey: record.ExternalKey, ID: sid, CreatedAt: record.CreatedAt, Configuration: record.Configuration.Public, Sandbox: record.Sandbox(), LastRunID: rid, LastRunCreatedAt: run.CreatedAt, Status: status, Phase: run.Phase, Error: run.Error}
+		want.Configuration.Sandbox.Services = []session.ServiceRef{}
 		if !status.Terminal() {
 			want.ActiveRunID = new(rid)
 		}
@@ -105,8 +106,8 @@ func TestSessionViewsBatch(t *testing.T) {
 		if err != nil || len(page.Items) != limit || page.NextCursor == nil {
 			t.Fatalf("page %d: %v", limit, err)
 		}
-		if n := counter.count.Load(); n != 3 {
-			t.Fatalf("page %d used %d queries, want 3", limit, n)
+		if n := counter.count.Load(); n != 4 {
+			t.Fatalf("page %d used %d queries, want 4", limit, n)
 		}
 		for _, item := range page.Items {
 			i := slices.IndexFunc(expected, func(w session.Session) bool { return w.ID == item.ID })

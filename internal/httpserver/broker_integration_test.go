@@ -132,8 +132,8 @@ func TestBrokerAccess(t *testing.T) {
 		}
 		return got.AccessUntil
 	}
-	exec(`UPDATE sessions SET configuration=jsonb_set(configuration,'{public,sandbox,services}','["base"]') WHERE id=$1`, a.SessionID)
-	run(`services='["extra"]'`)
+	exec(`INSERT INTO session_services(session_id,service_code) VALUES($1,'base')`, a.SessionID)
+	exec(`INSERT INTO run_services(run_id,service_code) VALUES($1,'extra')`, a.RunID)
 	check("base", false, "preparation")
 	exec("UPDATE sessions SET sandbox_state='ready' WHERE id=$1", a.SessionID)
 	run("status='starting',phase='after_create'")
