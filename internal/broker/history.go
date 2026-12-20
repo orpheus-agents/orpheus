@@ -12,13 +12,13 @@ import (
 )
 
 // Build a diagnostic copy. Never re-encode or redact the forwarded request.
-func (h *Handler) target(u *url.URL) *string {
+func target(u *url.URL, redactor *diagnostic.Redactor) *string {
 	path := u.EscapedPath()
 	if len(path)+len(u.RawQuery) > diagnostic.MaxInputBytes {
 		return nil
 	}
 	for _, v := range []string{path, u.Path} {
-		if safe, _ := h.redactor.Safe(v); !safe {
+		if safe, _ := redactor.Safe(v); !safe {
 			return nil
 		}
 	}
@@ -36,7 +36,7 @@ func (h *Handler) target(u *url.URL) *string {
 		if err != nil {
 			return nil
 		}
-		safe, ok := h.redactor.Safe(name)
+		safe, ok := redactor.Safe(name)
 		if !ok {
 			return nil
 		}
@@ -45,7 +45,7 @@ func (h *Handler) target(u *url.URL) *string {
 			continue
 		}
 		pair := name + "=" + value
-		safe, ok = h.redactor.Safe(pair)
+		safe, ok = redactor.Safe(pair)
 		if !ok {
 			return nil
 		}

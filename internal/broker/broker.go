@@ -3,6 +3,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
+	"github.com/orpheus-agents/orpheus/internal/secret"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -34,18 +36,17 @@ type Handler struct {
 	deployment config.Deployment
 	key        *token.Key
 	queries    Queries
-	headers    map[string]bool
-	redactor   diagnostic.Redactor
+	cipher     *secret.Cipher
 	transport  *http.Transport
 	count      *prometheus.CounterVec
 	duration   *prometheus.HistogramVec
 }
 
-func New(p config.Deployment, key *token.Key, q Queries) *Handler {
+func New(p config.Deployment, key *token.Key, q Queries, cipher *secret.Cipher) *Handler {
 	labels := []string{"service", "outcome"}
 	h := &Handler{
 		deployment: p, key: key, queries: q,
-		headers: map[string]bool{"Authorization": true},
+		cipher: cipher,
 		transport: &http.Transport{
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 120 * time.Second,
@@ -53,18 +54,6 @@ func New(p config.Deployment, key *token.Key, q Queries) *Handler {
 		},
 		count:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "orpheus_broker_requests_total", Help: "Broker requests."}, labels),
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "orpheus_broker_request_duration_seconds", Help: "Broker request duration."}, labels),
-	}
-	h.redactor.Add(os.Getenv("BROKER_SIGNING_KEY"))
-	for _, s := range p.Services {
-		if s.Broker == nil {
-			continue
-		}
-		if s.Broker.Header != nil {
-			h.headers[http.CanonicalHeaderKey(*s.Broker.Header)] = true
-		}
-		for _, c := range s.Credentials {
-			h.redactor.Add(os.Getenv(c.Env))
-		}
 	}
 	return h
 }
@@ -83,15 +72,15 @@ type carrier struct{ auth, header, value string }
 
 func (h *Handler) credential(r *http.Request) (carrier, bool) {
 	var c carrier
-	for name := range h.headers {
-		values := r.Header.Values(name)
+	for name, values := range r.Header {
+		name = http.CanonicalHeaderKey(name)
 		if len(values) == 0 {
 			continue
 		}
 		// Another service can use an ordinary header as its token carrier.
 		// Leave application metadata alone, but reject ambiguous or repeated
 		// credentials before sending anything upstream.
-		if name != "Authorization" && !slices.ContainsFunc(values, token.ContainsPrefix) {
+		if name != "Authorization" && !slices.ContainsFunc(values, token.Contains) {
 			continue
 		}
 		if len(values) != 1 || c.auth != "" {
@@ -162,16 +151,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	e.session, e.ServiceID = sid, id
 	e.code = h.deployment.ServiceCodeByID[id]
-	s := h.deployment.Services[e.code]
-	if s.Broker == nil {
-		e.fail(w, r, 403, "denied")
-		return
-	}
-	if c.auth != s.Broker.Auth || (s.Broker.Header != nil && !strings.EqualFold(*s.Broker.Header, c.header)) {
-		e.fail(w, r, 401, "denied")
-		return
-	}
-	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, Code: e.code})
+	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, ServiceID: id, Code: e.code})
 	if errors.Is(err, pgx.ErrNoRows) {
 		e.fail(w, r, 403, "denied")
 		return
@@ -181,22 +161,70 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.fail(w, r, 503, "unavailable")
 		return
 	}
+	s := h.deployment.Services[e.code]
+	if access.Settings != nil {
+		s = config.Service{}
+		if json.Unmarshal(access.Settings, &s) != nil || s.ID != id || s.Validate() != nil {
+			e.fail(w, r, 503, "unavailable")
+			return
+		}
+		e.code = s.Code
+	}
+	if s.Broker == nil {
+		e.fail(w, r, 403, "denied")
+		return
+	}
+	if c.auth != s.Broker.Auth || (s.Broker.Header != nil && !strings.EqualFold(*s.Broker.Header, c.header)) {
+		e.fail(w, r, 401, "denied")
+		return
+	}
 	e.RunID, e.Phase = access.RunID, access.Phase
-	e.Method, _ = h.redactor.Clean(r.Method)
-	e.RequestTarget = h.target(r.URL)
+	switch r.Method {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "OPTIONS", "TRACE":
+		e.Method = r.Method
+	default:
+		e.Method = "[REDACTED]"
+	}
 	if !time.Now().Before(access.AccessUntil) || r.Method == http.MethodConnect || r.URL.IsAbs() || !strings.HasPrefix(r.RequestURI, "/") || len(r.Header.Values("Upgrade")) != 0 {
 		e.fail(w, r, 403, "denied")
 		return
 	}
-	values := make(map[string]string, len(s.Credentials))
-	for field, cred := range s.Credentials {
-		v := os.Getenv(cred.Env)
-		if v == "" {
-			slog.ErrorContext(r.Context(), "Broker credential unavailable", "service", e.code, "env", cred.Env)
+	values := map[string]string{}
+	if access.Settings != nil {
+		values, err = h.cipher.DecryptService(id, &secret.Value{Nonce: access.Nonce, Ciphertext: access.Ciphertext})
+		if err != nil {
 			e.fail(w, r, 503, "unavailable")
 			return
 		}
-		values[field] = v
+	} else {
+		for field, name := range h.deployment.FileSources[e.code] {
+			values[field] = os.Getenv(name)
+		}
 	}
+	for field := range s.Credentials {
+		if values[field] == "" {
+			e.fail(w, r, 503, "unavailable")
+			return
+		}
+	}
+	redactor := h.redactor()
+	for _, v := range values {
+		redactor.Add(v)
+	}
+	e.Method, _ = redactor.Clean(r.Method)
+	e.RequestTarget = target(r.URL, redactor)
 	h.forward(w, r, &e, s, values, access.AccessUntil)
+}
+
+func (h *Handler) redactor() *diagnostic.Redactor {
+	r := new(diagnostic.Redactor)
+	r.Add(os.Getenv("BROKER_SIGNING_KEY"), os.Getenv("BROKER_ENCRYPTION_KEY"))
+	for code, fields := range h.deployment.FileSources {
+		if h.deployment.Services[code].Broker != nil {
+			for _, name := range fields {
+				r.Add(os.Getenv(name))
+			}
+		}
+	}
+	return r
 }

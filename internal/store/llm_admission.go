@@ -18,7 +18,7 @@ func profileUnavailable(code string) error {
 	err.Problem.Details = []session.Detail{{Path: []any{"body", "configuration", "agent", "profile"}, Code: code}}
 	return err
 }
-func (s *Store) resolveProfile(ctx context.Context, tx pgx.Tx, in session.ConfigurationInput) (session.ResolvedConfiguration, uuid.UUID, error) {
+func (s *Store) resolveProfile(ctx context.Context, tx pgx.Tx, in session.ConfigurationInput, catalog config.Deployment) (session.ResolvedConfiguration, uuid.UUID, error) {
 	var empty session.ResolvedConfiguration
 	q := db.New(tx)
 	profile, err := q.ModelProfileForAdmission(ctx, in.Agent.Profile)
@@ -42,7 +42,7 @@ func (s *Store) resolveProfile(ctx context.Context, tx pgx.Tx, in session.Config
 	if err = json.Unmarshal(profile.Codex, &input.Codex); err != nil {
 		return empty, uuid.Nil, err
 	}
-	snapshot, err := config.Resolve(in, input, account.Harness, s.Deployment, s.Settings.HarnessEnvAllowlist, s.Settings.DefaultMaxSessionTokens)
+	snapshot, err := config.Resolve(in, input, account.Harness, catalog, s.Settings.HarnessEnvAllowlist, s.Settings.DefaultMaxSessionTokens)
 	snapshot.Provider = account.Provider
 	return snapshot, account.ID, err
 }

@@ -17,8 +17,14 @@ import (
 func TestServiceAdmissionSelectionsAndReplay(t *testing.T) {
 	s := fixture(t)
 	s.Deployment.Services = map[string]config.Service{
-		"a": {Name: "First", Description: "First service", Credentials: map[string]config.DirectCredential{"a": {Env: "A"}, "shared": {Env: "SHARED"}}},
-		"b": {Name: "Second", Description: "Second service", Credentials: map[string]config.DirectCredential{"b": {Env: "B"}, "shared": {Env: "SHARED"}}},
+		"a": {Name: "First", Description: "First service", Credentials: map[string]string{"a": "A", "shared": "SHARED"}},
+		"b": {Name: "Second", Description: "Second service", Credentials: map[string]string{"b": "B", "shared": "SHARED"}},
+	}
+	for code, v := range s.Deployment.Services {
+		if s.Deployment.FileSources == nil {
+			s.Deployment.FileSources = map[string]map[string]string{}
+		}
+		s.Deployment.FileSources[code] = v.Credentials
 	}
 	req := request()
 	req.Create.Configuration.Sandbox.Services = []string{"b", "a"}
@@ -52,19 +58,22 @@ func TestServiceAdmissionSelectionsAndReplay(t *testing.T) {
 	}
 	get := func() {
 		t.Helper()
-		r := mustSession(t, s, accepted.SessionID)
-		if !slices.Equal(r.Configuration.Public.Sandbox.Services, []string{"a", "b"}) || !slices.Equal(r.Configuration.Public.Sandbox.EnvFrom, []string{"SHARED"}) {
+		r, err := s.Session(t.Context(), accepted.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(r.Configuration.Sandbox.Services, []session.ServiceRef{{Code: "a"}, {Code: "b"}}) || !slices.Equal(r.Configuration.Sandbox.EnvFrom, []string{"SHARED"}) {
 			t.Fatal(r.Configuration)
 		}
 		run, err := s.Run(t.Context(), accepted.SessionID, accepted.RunID)
-		if err != nil || !slices.Equal(run.Services, []string{"a", "b"}) || len(run.EnvFrom) != 0 {
+		if err != nil || !slices.Equal(run.Services, []session.ServiceRef{{Code: "a"}, {Code: "b"}}) || len(run.EnvFrom) != 0 {
 			t.Fatal(run, err)
 		}
 	}
 	get()
 	req.Create.Services = []string{"a", "b"}
 	req.Create.Configuration.Sandbox.Services = []string{"a", "b"}
-	s.Deployment.Services["a"] = config.Service{Name: "Changed", Credentials: map[string]config.DirectCredential{"new": {Env: "NEW"}}}
+	s.Deployment.Services["a"] = config.Service{Name: "Changed", Credentials: map[string]string{"new": "NEW"}}
 	delete(s.Deployment.Services, "b")
 	// Simulate a fresh process with a different catalog and the same storage.
 	restarted := *s
@@ -107,7 +116,7 @@ func TestServiceAdmissionSelectionsAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	nextRun, err := s.Run(t.Context(), next.SessionID, next.RunID)
-	if err != nil || len(nextRun.Services) != 1 || nextRun.Services[0] != "a" || len(nextRun.EnvFrom) != 0 {
+	if err != nil || len(nextRun.Services) != 1 || nextRun.Services[0].Code != "a" || len(nextRun.EnvFrom) != 0 {
 		t.Fatal(nextRun, err)
 	}
 	clear(s.Deployment.Services)

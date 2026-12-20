@@ -20,8 +20,12 @@ func TestServiceEnvironmentScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Deployment.Services = map[string]config.Service{
-		"session": {Name: "Session", Description: "Agent service", Credentials: map[string]config.DirectCredential{"session_service_env": {Env: "SESSION_SERVICE_ENV"}}},
-		"run":     {Name: "Run", Description: "Hook service", Credentials: map[string]config.DirectCredential{"run_service_env": {Env: "RUN_SERVICE_ENV"}}},
+		"session": {Name: "Session", Description: "Agent service", Credentials: map[string]string{"session_service_env": "SESSION_SERVICE_ENV"}},
+		"run":     {Name: "Run", Description: "Hook service", Credentials: map[string]string{"run_service_env": "RUN_SERVICE_ENV"}},
+	}
+	s.Deployment.FileSources = map[string]map[string]string{}
+	for code, v := range s.Deployment.Services {
+		s.Deployment.FileSources[code] = v.Credentials
 	}
 	t.Setenv("SESSION_SERVICE_ENV", "session-value")
 	t.Setenv("RUN_SERVICE_ENV", "run-value")

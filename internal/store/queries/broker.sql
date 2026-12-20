@@ -17,9 +17,9 @@ WHERE run_id = $1 AND (sqlc.narg(service_id)::uuid IS NULL OR service_id = sqlc.
 ORDER BY id ASC LIMIT sqlc.arg(page_size);
 
 -- name: BrokerAccess :one
--- One snapshot for selection, phase and deadline. Hook phase names may outlive
+-- One snapshot for settings, secrets, selection, phase and deadline. Hook phase names may outlive
 -- the hook. Only a running hook can activate the extra run-level services.
-SELECT r.id AS run_id, CASE
+SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CASE
     WHEN h.id IS NOT NULL THEN h.name
     WHEN r.execution_started_at IS NOT NULL THEN 'agent'
     ELSE 'preparation' END::text AS phase,
@@ -27,11 +27,11 @@ SELECT r.id AS run_id, CASE
     WHEN s.sandbox_state <> 'ready' THEN NULL
     WHEN h.id IS NOT NULL THEN
       CASE WHEN h.deadline_at > now() AND h.stop_reason IS NULL AND (r.cancel_requested_at IS NULL OR h.name = 'after_run')
-        AND (coalesce(s.configuration #> '{public,sandbox,services}', '[]'::jsonb) @> jsonb_build_array(sqlc.arg(code)::text)
-          OR (h.name IN ('before_run','after_run') AND r.services @> jsonb_build_array(sqlc.arg(code)::text)))
+        AND (EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = COALESCE(d.code, sqlc.arg(code)::text))
+          OR (h.name IN ('before_run','after_run') AND EXISTS (SELECT FROM run_services WHERE run_id = r.id AND service_code = COALESCE(d.code, sqlc.arg(code)::text))))
       THEN h.deadline_at END
     WHEN r.status IN ('starting','running') AND r.cancel_requested_at IS NULL AND r.agent_status IS NULL
-      AND s.configuration #> '{public,sandbox,services}' @> jsonb_build_array(sqlc.arg(code)::text)
+      AND EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = COALESCE(d.code, sqlc.arg(code)::text))
     THEN CASE WHEN r.execution_started_at IS NOT NULL THEN CASE WHEN r.deadline_at > now() THEN r.deadline_at END
       WHEN r.status = 'starting' THEN (
         SELECT o.attempted_at + interval '5 minutes' FROM operations o
@@ -42,4 +42,10 @@ SELECT r.id AS run_id, CASE
   END, 'epoch'::timestamptz)::timestamptz AS access_until
 FROM sessions s JOIN runs r ON r.session_id = s.id
 LEFT JOIN hook_executions h ON h.run_id = r.id AND h.name = r.phase AND h.status = 'running'
-WHERE s.id = sqlc.arg(session_id) AND r.status IN ('accepted','starting','running','cancelling','finalizing');
+LEFT JOIN services d ON d.id = sqlc.arg(service_id)
+LEFT JOIN secrets k ON d.delivery = 'broker' AND k.id = d.secret_id
+-- A file token is usable only while no database service owns that code.
+WHERE (d.delivery = 'broker' OR (d.id IS NULL AND NOT EXISTS (
+    SELECT FROM services f WHERE f.code = sqlc.arg(code)::text
+  )))
+  AND s.id = sqlc.arg(session_id) AND r.status IN ('accepted','starting','running','cancelling','finalizing');

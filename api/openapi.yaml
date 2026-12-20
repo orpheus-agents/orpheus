@@ -480,19 +480,128 @@ components:
                 minLength: 1
                 maxLength: 64
                 pattern: '^[a-z][a-z0-9_-]*$'
+        ServiceRef:
+            type: object
+            additionalProperties: false
+            required: [code, id]
+            properties:
+                code: {type: string}
+                id: {type: [string, 'null'], format: uuid, description: Catalog ID at admission if still available.}
+        ServiceBroker:
+            type: [object, 'null']
+            additionalProperties: false
+            required: [auth]
+            properties:
+                auth: {type: string, enum: [bearer, basic, header]}
+                header: {type: string, minLength: 1}
         Service:
             type: object
             additionalProperties: false
-            required: [code, name, description, env_names]
+            required: [code, name, description, delivery, id, env_names, broker]
             properties:
-                code: {type: string}
-                name: {type: string}
-                description: {type: string}
+                code: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+                name: {type: string, minLength: 1}
+                description: {type: string, minLength: 1}
+                delivery: {type: string, enum: [direct, broker]}
+                broker: {$ref: '#/components/schemas/ServiceBroker'}
+                id: {type: string, format: uuid}
                 env_names:
-                    description: Sorted destination variable names supplied by this service to the client.
+                    description: Sorted client environment variable names.
                     type: array
                     uniqueItems: true
                     items: {type: string}
+        ServiceDetails:
+            type: object
+            additionalProperties: false
+            required: [code, name, description, delivery, id, env_names, broker, endpoint, environment, credentials, created_at, updated_at]
+            properties:
+                code: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+                name: {type: string, minLength: 1}
+                description: {type: string, minLength: 1}
+                delivery: {type: string, enum: [direct, broker]}
+                broker: {$ref: '#/components/schemas/ServiceBroker'}
+                id: {type: string, format: uuid}
+                env_names:
+                    description: Sorted client environment variable names.
+                    type: array
+                    uniqueItems: true
+                    items: {type: string}
+                endpoint: {type: string, minLength: 1}
+                environment:
+                    type: object
+                    minProperties: 1
+                    additionalProperties:
+                        oneOf:
+                            - {type: string}
+                            - type: object
+                              additionalProperties: false
+                              required: [from]
+                              properties:
+                                  from: {type: string, enum: [endpoint, endpoint.host]}
+                credentials:
+                    type: object
+                    additionalProperties: {type: string, minLength: 1}
+                created_at: {type: string, format: date-time}
+                updated_at: {type: string, format: date-time}
+        CreateService:
+            type: object
+            additionalProperties: false
+            required: [code, name, description, delivery, endpoint, environment]
+            x-go-type: json.RawMessage
+            properties:
+                code: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+                name: {type: string, minLength: 1}
+                description: {type: string, minLength: 1}
+                delivery: {type: string, enum: [direct, broker]}
+                broker: {$ref: '#/components/schemas/ServiceBroker'}
+                endpoint: {type: string, minLength: 1}
+                environment:
+                    type: object
+                    minProperties: 1
+                    additionalProperties:
+                        oneOf:
+                            - {type: string}
+                            - type: object
+                              additionalProperties: false
+                              required: [from]
+                              properties:
+                                  from: {type: string, enum: [endpoint, endpoint.host]}
+                credentials:
+                    type: object
+                    additionalProperties: {type: string, minLength: 1}
+                secrets:
+                    type: object
+                    writeOnly: true
+                    additionalProperties: {type: string, minLength: 1}
+        UpdateService:
+            type: object
+            additionalProperties: false
+            minProperties: 1
+            x-go-type: json.RawMessage
+            properties:
+                name: {type: string, minLength: 1}
+                description: {type: string, minLength: 1}
+                delivery: {type: string, enum: [direct, broker]}
+                broker: {$ref: '#/components/schemas/ServiceBroker'}
+                endpoint: {type: string, minLength: 1}
+                environment:
+                    type: object
+                    minProperties: 1
+                    additionalProperties:
+                        oneOf:
+                            - {type: string}
+                            - type: object
+                              additionalProperties: false
+                              required: [from]
+                              properties:
+                                  from: {type: string, enum: [endpoint, endpoint.host]}
+                credentials:
+                    type: object
+                    additionalProperties: {type: string, minLength: 1}
+                secrets:
+                    type: object
+                    writeOnly: true
+                    additionalProperties: {type: string, minLength: 1}
         Services:
             type: object
             additionalProperties: false
@@ -1451,7 +1560,8 @@ components:
                     items:
                         type: string
                 services:
-                    $ref: '#/components/schemas/ServiceCodes'
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceRef'}
                 env_from:
                     description: Sorted worker variable names explicitly requested for this run.
                     type: array
@@ -1595,7 +1705,8 @@ components:
             additionalProperties: false
             properties:
                 services:
-                    $ref: '#/components/schemas/ServiceCodes'
+                    type: array
+                    items: {$ref: '#/components/schemas/ServiceRef'}
                 env_from:
                     description: Sorted worker variable names explicitly requested for the session.
                     items:
@@ -2619,7 +2730,7 @@ paths:
         get:
             operationId: get_services
             summary: List configured services
-            description: Returns the complete catalog sorted by code from local configuration. No provider or credential lookups are performed.
+            description: Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
             responses:
                 '200':
                     description: Configured services
@@ -2634,11 +2745,95 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                 '503':
-                    description: Authentication temporarily unavailable
+                    description: Authentication or service catalog storage temporarily unavailable
                     content:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
+            security:
+                - HTTPBearer: []
+                - BrowserSession: []
+        post:
+            operationId: create_service
+            summary: Create a service
+            description: The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/CreateService'}
+            responses:
+                '201':
+                    description: Registered service
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ServiceDetails'}
+                default:
+                    description: Invalid input (422), unauthorized (401), forbidden browser origin (403), missing record (404), duplicate (409), or unavailable provider/storage (503).
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
+            security:
+                - HTTPBearer: []
+                - BrowserSession: []
+    /api/v1/services/{id}:
+        parameters:
+            - in: path
+              name: id
+              required: true
+              schema: {type: string, format: uuid}
+        get:
+            operationId: get_service
+            summary: Read a registered service
+            responses:
+                '200':
+                    description: Registered service
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ServiceDetails'}
+                default:
+                    description: Invalid input (422), unauthorized (401), forbidden browser origin (403), missing record (404), duplicate (409), or unavailable provider/storage (503).
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
+            security:
+                - HTTPBearer: []
+                - BrowserSession: []
+        patch:
+            operationId: update_service
+            summary: Update service settings or credentials
+            description: Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/UpdateService'}
+            responses:
+                '200':
+                    description: Updated service
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ServiceDetails'}
+                default:
+                    description: Invalid input (422), unauthorized (401), forbidden browser origin (403), missing record (404), duplicate (409), or unavailable provider/storage (503).
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
+            security:
+                - HTTPBearer: []
+                - BrowserSession: []
+        delete:
+            operationId: delete_service
+            summary: Delete an Orpheus catalog record
+            description: Selected codes remain available in session and run history. Browser writes require Origin and X-Orpheus-CSRF.
+            responses:
+                '204':
+                    description: Deleted
+                default:
+                    description: Invalid input (422), unauthorized (401), forbidden browser origin (403), missing record (404), duplicate (409), or unavailable provider/storage (503).
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
             security:
                 - HTTPBearer: []
                 - BrowserSession: []

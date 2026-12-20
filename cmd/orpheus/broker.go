@@ -29,7 +29,11 @@ func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool
 	if err != nil {
 		return err
 	}
-	h := broker.New(p, key, db.New(pool))
+	cipher, err := config.BrokerCipher()
+	if err != nil {
+		return err
+	}
+	h := broker.New(p, key, db.New(pool), cipher)
 	defer h.Wait()
 	var ready atomic.Bool
 	public := brokerServer(publicAddr, h, 7*time.Second)

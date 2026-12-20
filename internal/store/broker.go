@@ -46,3 +46,25 @@ func (s *Store) BrokerRequests(ctx context.Context, sid, rid uuid.UUID, service 
 	page.Items = rows
 	return page, nil
 }
+
+func (s *Store) BrokerServiceCodes(ctx context.Context, requests []db.BrokerRequest) (map[uuid.UUID]string, error) {
+	codes := make(map[uuid.UUID]string)
+	ids := make([]uuid.UUID, 0, len(requests))
+	for _, r := range requests {
+		if code, ok := s.Deployment.ServiceCodeByID[r.ServiceID]; ok {
+			codes[r.ServiceID] = code
+		}
+		ids = append(ids, r.ServiceID)
+	}
+	if len(ids) == 0 {
+		return codes, nil
+	}
+	rows, err := db.New(s.Pool).ServiceCodes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		codes[r.ID] = r.Code
+	}
+	return codes, nil
+}

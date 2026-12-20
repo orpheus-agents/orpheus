@@ -102,7 +102,8 @@ func (e *Executor) ensureRunner(ctx context.Context, record store.SessionRecord)
 
 func (e *Executor) hookEnvironment(ctx context.Context, record store.SessionRecord, run store.RunRecord, name string) (map[string]string, error) {
 	var runEnv map[string]string
-	var runEnvFrom, runServices []string
+	var runEnvFrom []string
+	var runID uuid.UUID
 	if name == "before_run" || name == "after_run" {
 		var err error
 		runEnv, err = e.Store.RunEnvironment(ctx, e.Store.Pool, run)
@@ -113,7 +114,7 @@ func (e *Executor) hookEnvironment(ctx context.Context, record store.SessionReco
 			return nil, err
 		}
 		runEnvFrom = run.EnvFrom
-		runServices = run.Services
+		runID = run.ID
 	}
 	env, err := e.Store.SessionEnvironment(ctx, e.Store.Pool, record)
 	if err != nil {
@@ -122,8 +123,11 @@ func (e *Executor) hookEnvironment(ctx context.Context, record store.SessionReco
 		}
 		return nil, err
 	}
-	env, err = e.Store.Deployment.ResolveEnvironment(config.EnvironmentInput{SessionID: e.ID, Services: record.Configuration.Public.Sandbox.Services, EnvFrom: record.Configuration.Public.Sandbox.EnvFrom, Env: env}, config.EnvironmentInput{Services: runServices, EnvFrom: runEnvFrom, Env: runEnv}, e.Store.Settings.HarnessEnvAllowlist)
+	env, err = e.Store.ResolveEnvironment(ctx, runID, config.EnvironmentInput{SessionID: e.ID, EnvFrom: record.Configuration.Public.Sandbox.EnvFrom, Env: env}, config.EnvironmentInput{EnvFrom: runEnvFrom, Env: runEnv})
 	if err != nil {
+		if !errors.Is(err, store.ErrEnvironmentUnavailable) {
+			return nil, errors.Join(errStoreAccess, err)
+		}
 		return nil, harness.Failure("hook_environment_unavailable", err.Error())
 	}
 	if name == "before_run" || name == "after_run" {

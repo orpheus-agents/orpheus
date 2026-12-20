@@ -823,6 +823,81 @@ func (e SandboxStateState) Valid() bool {
 	}
 }
 
+// Defines values for ServiceDelivery.
+const (
+	ServiceDeliveryBroker ServiceDelivery = "broker"
+	ServiceDeliveryDirect ServiceDelivery = "direct"
+)
+
+// Valid indicates whether the value is a known member of the ServiceDelivery enum.
+func (e ServiceDelivery) Valid() bool {
+	switch e {
+	case ServiceDeliveryBroker:
+		return true
+	case ServiceDeliveryDirect:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ServiceBrokerAuth.
+const (
+	Basic  ServiceBrokerAuth = "basic"
+	Bearer ServiceBrokerAuth = "bearer"
+	Header ServiceBrokerAuth = "header"
+)
+
+// Valid indicates whether the value is a known member of the ServiceBrokerAuth enum.
+func (e ServiceBrokerAuth) Valid() bool {
+	switch e {
+	case Basic:
+		return true
+	case Bearer:
+		return true
+	case Header:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ServiceDetailsDelivery.
+const (
+	ServiceDetailsDeliveryBroker ServiceDetailsDelivery = "broker"
+	ServiceDetailsDeliveryDirect ServiceDetailsDelivery = "direct"
+)
+
+// Valid indicates whether the value is a known member of the ServiceDetailsDelivery enum.
+func (e ServiceDetailsDelivery) Valid() bool {
+	switch e {
+	case ServiceDetailsDeliveryBroker:
+		return true
+	case ServiceDetailsDeliveryDirect:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ServiceDetailsEnvironment1From.
+const (
+	Endpoint     ServiceDetailsEnvironment1From = "endpoint"
+	EndpointHost ServiceDetailsEnvironment1From = "endpoint.host"
+)
+
+// Valid indicates whether the value is a known member of the ServiceDetailsEnvironment1From enum.
+func (e ServiceDetailsEnvironment1From) Valid() bool {
+	switch e {
+	case Endpoint:
+		return true
+	case EndpointHost:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionPhase.
 const (
 	SessionPhaseAfterCreate SessionPhase = "after_create"
@@ -1440,6 +1515,9 @@ type CreateRun struct {
 	Services *ServiceCodes `json:"services,omitempty"`
 }
 
+// CreateService defines model for CreateService.
+type CreateService = json.RawMessage
+
 // CreateSession defines model for CreateSession.
 type CreateSession struct {
 	// AllowMultipleRuns Immutable session policy. If false, only the run created with the session is allowed and its sandbox is deleted after completion, failure or cancellation. If true, the sandbox is paused for subsequent runs until its retention period expires. Recovery and messages within the current run are allowed in either mode.
@@ -1817,15 +1895,13 @@ type Run struct {
 	ID              openapi_types.UUID `json:"id"`
 
 	// InputFingerprint Input snapshot version supplied when the run was accepted. Opaque identifier, 1–256 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
-	InputFingerprint *string         `json:"input_fingerprint"`
-	Number           int             `json:"number"`
-	Observation      *RunObservation `json:"observation"`
-	Phase            *RunPhase       `json:"phase"`
-
-	// Services Unique service codes. Order is insignificant on input. Admission rejects unknown codes. Responses return sorted selections.
-	Services  ServiceCodes       `json:"services"`
-	SessionID openapi_types.UUID `json:"session_id"`
-	Status    RunStatus          `json:"status"`
+	InputFingerprint *string            `json:"input_fingerprint"`
+	Number           int                `json:"number"`
+	Observation      *RunObservation    `json:"observation"`
+	Phase            *RunPhase          `json:"phase"`
+	Services         []ServiceRef       `json:"services"`
+	SessionID        openapi_types.UUID `json:"session_id"`
+	Status           RunStatus          `json:"status"`
 
 	// StopMethod How cancellation stopped agent execution. Null until confirmed, or if the run was cancelled before the first dispatch attempt, including user-requested cancellation.
 	StopMethod *RunStopMethod `json:"stop_method"`
@@ -1877,10 +1953,8 @@ type SandboxConfiguration struct {
 	EnvFrom []string `json:"env_from"`
 
 	// EnvNames Sorted names of explicit session env values.
-	EnvNames []string `json:"env_names"`
-
-	// Services Unique service codes. Order is insignificant on input. Admission rejects unknown codes. Responses return sorted selections.
-	Services ServiceCodes `json:"services"`
+	EnvNames []string     `json:"env_names"`
+	Services []ServiceRef `json:"services"`
 	Template string       `json:"template"`
 }
 
@@ -1932,16 +2006,76 @@ type SendMessage struct {
 
 // Service defines model for Service.
 type Service struct {
-	Code        string `json:"code"`
-	Description string `json:"description"`
+	Broker      *ServiceBroker  `json:"broker"`
+	Code        string          `json:"code"`
+	Delivery    ServiceDelivery `json:"delivery"`
+	Description string          `json:"description"`
 
-	// EnvNames Sorted destination variable names supplied by this service to the client.
-	EnvNames []string `json:"env_names"`
-	Name     string   `json:"name"`
+	// EnvNames Sorted client environment variable names.
+	EnvNames []string           `json:"env_names"`
+	ID       openapi_types.UUID `json:"id"`
+	Name     string             `json:"name"`
 }
+
+// ServiceDelivery defines model for Service.Delivery.
+type ServiceDelivery string
+
+// ServiceBroker defines model for ServiceBroker.
+type ServiceBroker struct {
+	Auth   ServiceBrokerAuth `json:"auth"`
+	Header *string           `json:"header,omitempty"`
+}
+
+// ServiceBrokerAuth defines model for ServiceBroker.Auth.
+type ServiceBrokerAuth string
 
 // ServiceCodes Unique service codes. Order is insignificant on input. Admission rejects unknown codes. Responses return sorted selections.
 type ServiceCodes = []string
+
+// ServiceDetails defines model for ServiceDetails.
+type ServiceDetails struct {
+	Broker      *ServiceBroker         `json:"broker"`
+	Code        string                 `json:"code"`
+	CreatedAt   time.Time              `json:"created_at"`
+	Credentials map[string]string      `json:"credentials"`
+	Delivery    ServiceDetailsDelivery `json:"delivery"`
+	Description string                 `json:"description"`
+	Endpoint    string                 `json:"endpoint"`
+
+	// EnvNames Sorted client environment variable names.
+	EnvNames    []string                                                   `json:"env_names"`
+	Environment map[string]ServiceDetails_Environment_AdditionalProperties `json:"environment"`
+	ID          openapi_types.UUID                                         `json:"id"`
+	Name        string                                                     `json:"name"`
+	UpdatedAt   time.Time                                                  `json:"updated_at"`
+}
+
+// ServiceDetailsDelivery defines model for ServiceDetails.Delivery.
+type ServiceDetailsDelivery string
+
+// ServiceDetailsEnvironment0 defines model for ServiceDetails.Environment.0.
+type ServiceDetailsEnvironment0 = string
+
+// ServiceDetailsEnvironment1 defines model for ServiceDetails.Environment.1.
+type ServiceDetailsEnvironment1 struct {
+	From ServiceDetailsEnvironment1From `json:"from"`
+}
+
+// ServiceDetailsEnvironment1From defines model for ServiceDetails.Environment.1.From.
+type ServiceDetailsEnvironment1From string
+
+// ServiceDetails_Environment_AdditionalProperties defines model for ServiceDetails.environment.AdditionalProperties.
+type ServiceDetails_Environment_AdditionalProperties struct {
+	union json.RawMessage
+}
+
+// ServiceRef defines model for ServiceRef.
+type ServiceRef struct {
+	Code string `json:"code"`
+
+	// ID Catalog ID at admission if still available.
+	ID *openapi_types.UUID `json:"id"`
+}
 
 // Services defines model for Services.
 type Services struct {
@@ -2115,6 +2249,9 @@ type UpdateLLMAccount = json.RawMessage
 
 // UpdateProfile defines model for UpdateProfile.
 type UpdateProfile = json.RawMessage
+
+// UpdateService defines model for UpdateService.
+type UpdateService = json.RawMessage
 
 // UpdateTemplate defines model for UpdateTemplate.
 type UpdateTemplate = json.RawMessage
@@ -2347,6 +2484,12 @@ type CreateProfileJSONRequestBody = CreateProfile
 
 // UpdateProfileJSONRequestBody defines body for UpdateProfile for application/json ContentType.
 type UpdateProfileJSONRequestBody = UpdateProfile
+
+// CreateServiceJSONRequestBody defines body for CreateService for application/json ContentType.
+type CreateServiceJSONRequestBody = CreateService
+
+// UpdateServiceJSONRequestBody defines body for UpdateService for application/json ContentType.
+type UpdateServiceJSONRequestBody = UpdateService
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSession
@@ -2833,6 +2976,68 @@ func (t *HookResult_Output) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsServiceDetailsEnvironment0 returns the union data inside the ServiceDetails_Environment_AdditionalProperties as a ServiceDetailsEnvironment0
+func (t ServiceDetails_Environment_AdditionalProperties) AsServiceDetailsEnvironment0() (ServiceDetailsEnvironment0, error) {
+	var body ServiceDetailsEnvironment0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromServiceDetailsEnvironment0 overwrites any union data inside the ServiceDetails_Environment_AdditionalProperties as the provided ServiceDetailsEnvironment0
+func (t *ServiceDetails_Environment_AdditionalProperties) FromServiceDetailsEnvironment0(v ServiceDetailsEnvironment0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeServiceDetailsEnvironment0 performs a merge with any union data inside the ServiceDetails_Environment_AdditionalProperties, using the provided ServiceDetailsEnvironment0
+func (t *ServiceDetails_Environment_AdditionalProperties) MergeServiceDetailsEnvironment0(v ServiceDetailsEnvironment0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsServiceDetailsEnvironment1 returns the union data inside the ServiceDetails_Environment_AdditionalProperties as a ServiceDetailsEnvironment1
+func (t ServiceDetails_Environment_AdditionalProperties) AsServiceDetailsEnvironment1() (ServiceDetailsEnvironment1, error) {
+	var body ServiceDetailsEnvironment1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromServiceDetailsEnvironment1 overwrites any union data inside the ServiceDetails_Environment_AdditionalProperties as the provided ServiceDetailsEnvironment1
+func (t *ServiceDetails_Environment_AdditionalProperties) FromServiceDetailsEnvironment1(v ServiceDetailsEnvironment1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeServiceDetailsEnvironment1 performs a merge with any union data inside the ServiceDetails_Environment_AdditionalProperties, using the provided ServiceDetailsEnvironment1
+func (t *ServiceDetails_Environment_AdditionalProperties) MergeServiceDetailsEnvironment1(v ServiceDetailsEnvironment1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t ServiceDetails_Environment_AdditionalProperties) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *ServiceDetails_Environment_AdditionalProperties) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsTextResult returns the union data inside the ToolResult as a TextResult
 func (t ToolResult) AsTextResult() (TextResult, error) {
 	var body TextResult
@@ -3200,10 +3405,58 @@ type ClientInterface interface {
 
 	// GetServices List configured services
 	//
-	// Returns the complete catalog sorted by code from local configuration. No provider or credential lookups are performed.
+	// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
 	//
 	// Corresponds with GET /api/v1/services (the `GetServices` operationId).
 	GetServices(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateServiceWithBody Create a service
+	//
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+	CreateServiceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateService Create a service
+	//
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+	CreateService(ctx context.Context, body CreateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteService Delete an Orpheus catalog record
+	//
+	// Selected codes remain available in session and run history. Browser writes require Origin and X-Orpheus-CSRF.
+	//
+	// Corresponds with DELETE /api/v1/services/{id} (the `DeleteService` operationId).
+	DeleteService(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetService Read a registered service
+	//
+	// Corresponds with GET /api/v1/services/{id} (the `GetService` operationId).
+	GetService(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateServiceWithBody Update service settings or credentials
+	//
+	// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+	UpdateServiceWithBody(ctx context.Context, id openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateService Update service settings or credentials
+	//
+	// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+	UpdateService(ctx context.Context, id openapi_types.UUID, body UpdateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListSessions List Sessions
 	//
@@ -3778,11 +4031,119 @@ func (c *Client) ListAllRuns(ctx context.Context, params *ListAllRunsParams, req
 
 // GetServices List configured services
 //
-// Returns the complete catalog sorted by code from local configuration. No provider or credential lookups are performed.
+// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
 //
 // Corresponds with GET /api/v1/services (the `GetServices` operationId).
 func (c *Client) GetServices(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetServicesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateServiceWithBody Create a service
+//
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+func (c *Client) CreateServiceWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateServiceRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateService Create a service
+//
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+func (c *Client) CreateService(ctx context.Context, body CreateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateServiceRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteService Delete an Orpheus catalog record
+//
+// Selected codes remain available in session and run history. Browser writes require Origin and X-Orpheus-CSRF.
+//
+// Corresponds with DELETE /api/v1/services/{id} (the `DeleteService` operationId).
+func (c *Client) DeleteService(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteServiceRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetService Read a registered service
+//
+// Corresponds with GET /api/v1/services/{id} (the `GetService` operationId).
+func (c *Client) GetService(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetServiceRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateServiceWithBody Update service settings or credentials
+//
+// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+func (c *Client) UpdateServiceWithBody(ctx context.Context, id openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateServiceRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateService Update service settings or credentials
+//
+// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+func (c *Client) UpdateService(ctx context.Context, id openapi_types.UUID, body UpdateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateServiceRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5267,6 +5628,161 @@ func NewGetServicesRequest(server string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewCreateServiceRequest calls the generic CreateService builder with application/json body
+func NewCreateServiceRequest(server string, body CreateServiceJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateServiceRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateServiceRequestWithBody constructs an http.Request for the CreateService method, with any body, and a specified content type
+func NewCreateServiceRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/services")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteServiceRequest constructs an http.Request for the DeleteService method
+func NewDeleteServiceRequest(server string, id openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/services/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetServiceRequest constructs an http.Request for the GetService method
+func NewGetServiceRequest(server string, id openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/services/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateServiceRequest calls the generic UpdateService builder with application/json body
+func NewUpdateServiceRequest(server string, id openapi_types.UUID, body UpdateServiceJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateServiceRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewUpdateServiceRequestWithBody constructs an http.Request for the UpdateService method, with any body, and a specified content type
+func NewUpdateServiceRequestWithBody(server string, id openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/services/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -6870,12 +7386,64 @@ type ClientWithResponsesInterface interface {
 
 	// GetServicesWithResponse List configured services
 	//
-	// Returns the complete catalog sorted by code from local configuration. No provider or credential lookups are performed.
+	// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/services (the `GetServices` operationId).
 	GetServicesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServicesHTTPResponse, error)
+
+	// CreateServiceWithBodyWithResponse Create a service
+	//
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+	CreateServiceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateServiceHTTPResponse, error)
+
+	// CreateServiceWithResponse Create a service
+	//
+	// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+	CreateServiceWithResponse(ctx context.Context, body CreateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateServiceHTTPResponse, error)
+
+	// DeleteServiceWithResponse Delete an Orpheus catalog record
+	//
+	// Selected codes remain available in session and run history. Browser writes require Origin and X-Orpheus-CSRF.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /api/v1/services/{id} (the `DeleteService` operationId).
+	DeleteServiceWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteServiceHTTPResponse, error)
+
+	// GetServiceWithResponse Read a registered service
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /api/v1/services/{id} (the `GetService` operationId).
+	GetServiceWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetServiceHTTPResponse, error)
+
+	// UpdateServiceWithBodyWithResponse Update service settings or credentials
+	//
+	// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+	UpdateServiceWithBodyWithResponse(ctx context.Context, id openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateServiceHTTPResponse, error)
+
+	// UpdateServiceWithResponse Update service settings or credentials
+	//
+	// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+	UpdateServiceWithResponse(ctx context.Context, id openapi_types.UUID, body UpdateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateServiceHTTPResponse, error)
 
 	// ListSessionsWithResponse List Sessions
 	//
@@ -8063,6 +8631,191 @@ func (r GetServicesHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetServicesHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateServiceHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *ServiceDetails
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateServiceHTTPResponse) GetJSON201() *ServiceDetails {
+	return r.JSON201
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r CreateServiceHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateServiceHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateServiceHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateServiceHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateServiceHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteServiceHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r DeleteServiceHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteServiceHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteServiceHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteServiceHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteServiceHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetServiceHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ServiceDetails
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetServiceHTTPResponse) GetJSON200() *ServiceDetails {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r GetServiceHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r GetServiceHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetServiceHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetServiceHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetServiceHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateServiceHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *ServiceDetails
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateServiceHTTPResponse) GetJSON200() *ServiceDetails {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r UpdateServiceHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateServiceHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateServiceHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateServiceHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateServiceHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -10017,7 +10770,7 @@ func (c *ClientWithResponses) ListAllRunsWithResponse(ctx context.Context, param
 
 // GetServicesWithResponse List configured services
 //
-// Returns the complete catalog sorted by code from local configuration. No provider or credential lookups are performed.
+// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -10028,6 +10781,94 @@ func (c *ClientWithResponses) GetServicesWithResponse(ctx context.Context, reqEd
 		return nil, err
 	}
 	return ParseGetServicesHTTPResponse(rsp)
+}
+
+// CreateServiceWithBodyWithResponse Create a service
+//
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+func (c *ClientWithResponses) CreateServiceWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateServiceHTTPResponse, error) {
+	rsp, err := c.CreateServiceWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateServiceHTTPResponse(rsp)
+}
+
+// CreateServiceWithResponse Create a service
+//
+// The service code is immutable. Browser writes require the configured Origin and X-Orpheus-CSRF header set to 1. The credentials map returns role-to-environment assignments. Only secrets are write-only.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/services (the `CreateService` operationId).
+func (c *ClientWithResponses) CreateServiceWithResponse(ctx context.Context, body CreateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateServiceHTTPResponse, error) {
+	rsp, err := c.CreateService(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateServiceHTTPResponse(rsp)
+}
+
+// DeleteServiceWithResponse Delete an Orpheus catalog record
+//
+// Selected codes remain available in session and run history. Browser writes require Origin and X-Orpheus-CSRF.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /api/v1/services/{id} (the `DeleteService` operationId).
+func (c *ClientWithResponses) DeleteServiceWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteServiceHTTPResponse, error) {
+	rsp, err := c.DeleteService(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteServiceHTTPResponse(rsp)
+}
+
+// GetServiceWithResponse Read a registered service
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /api/v1/services/{id} (the `GetService` operationId).
+func (c *ClientWithResponses) GetServiceWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetServiceHTTPResponse, error) {
+	rsp, err := c.GetService(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetServiceHTTPResponse(rsp)
+}
+
+// UpdateServiceWithBodyWithResponse Update service settings or credentials
+//
+// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+func (c *ClientWithResponses) UpdateServiceWithBodyWithResponse(ctx context.Context, id openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateServiceHTTPResponse, error) {
+	rsp, err := c.UpdateServiceWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateServiceHTTPResponse(rsp)
+}
+
+// UpdateServiceWithResponse Update service settings or credentials
+//
+// Maps replace previous assignments. Secrets update individual fields. Clear broker when switching to direct. Browser writes require Origin and X-Orpheus-CSRF.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /api/v1/services/{id} (the `UpdateService` operationId).
+func (c *ClientWithResponses) UpdateServiceWithResponse(ctx context.Context, id openapi_types.UUID, body UpdateServiceJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateServiceHTTPResponse, error) {
+	rsp, err := c.UpdateService(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateServiceHTTPResponse(rsp)
 }
 
 // ListSessionsWithResponse List Sessions
@@ -11116,6 +11957,134 @@ func ParseGetServicesHTTPResponse(rsp *http.Response) (*GetServicesHTTPResponse,
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateServiceHTTPResponse parses an HTTP response from a CreateServiceWithResponse call
+func ParseCreateServiceHTTPResponse(rsp *http.Response) (*CreateServiceHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateServiceHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest ServiceDetails
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteServiceHTTPResponse parses an HTTP response from a DeleteServiceWithResponse call
+func ParseDeleteServiceHTTPResponse(rsp *http.Response) (*DeleteServiceHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteServiceHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetServiceHTTPResponse parses an HTTP response from a GetServiceWithResponse call
+func ParseGetServiceHTTPResponse(rsp *http.Response) (*GetServiceHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetServiceHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ServiceDetails
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateServiceHTTPResponse parses an HTTP response from a UpdateServiceWithResponse call
+func ParseUpdateServiceHTTPResponse(rsp *http.Response) (*UpdateServiceHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateServiceHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ServiceDetails
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
 
 	}
 

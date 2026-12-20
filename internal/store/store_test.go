@@ -291,7 +291,7 @@ func TestProjectionKeepsFullResultsAndIsIdempotent(t *testing.T) {
 	if err := apply(); err != nil {
 		t.Fatal(err)
 	}
-	if audit.selects > 6 || audit.batches != 1 || audit.directWrites > 3 {
+	if audit.selects > 7 || audit.batches != 1 || audit.directWrites > 3 {
 		t.Fatalf("large projection wasn't batched: %+v", audit)
 	}
 	before, _, err := s.Read(t.Context(), a.SessionID)

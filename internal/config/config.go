@@ -24,9 +24,11 @@ import (
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-var reserved = strings.Fields(`BROKER_SIGNING_KEY ALL_PROXY NO_PROXY HTTP_PROXY HTTPS_PROXY all_proxy no_proxy http_proxy https_proxy HOME CODEX_HOME ORPHEUS_LAUNCH_ID ORPHEUS_HOOK_OPERATION_ID ORPHEUS_SESSION_ID ORPHEUS_WORKSPACE_PATH ORPHEUS_RUN_ID ORPHEUS_INPUT_FINGERPRINT ORPHEUS_AGENT_STATUS ORPHEUS_STOP_REASON ORPHEUS_BROWSER_AUTH ORPHEUS_PUBLIC_URL SAML_SP_ENTITY_ID SAML_IDP_METADATA_FILE SAML_SP_CERT_FILE SAML_SP_KEY_FILE BROWSER_SESSION_TTL_SECONDS PUBLIC_API_KEYS OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID CHATGPT_BASE_URL ENV_ENCRYPTION_KEY AGENTBOX_API_KEY`)
+var reserved = strings.Fields(`BROKER_SIGNING_KEY BROKER_ENCRYPTION_KEY ALL_PROXY NO_PROXY HTTP_PROXY HTTPS_PROXY all_proxy no_proxy http_proxy https_proxy HOME CODEX_HOME ORPHEUS_LAUNCH_ID ORPHEUS_HOOK_OPERATION_ID ORPHEUS_SESSION_ID ORPHEUS_WORKSPACE_PATH ORPHEUS_RUN_ID ORPHEUS_INPUT_FINGERPRINT ORPHEUS_AGENT_STATUS ORPHEUS_STOP_REASON ORPHEUS_BROWSER_AUTH ORPHEUS_PUBLIC_URL SAML_SP_ENTITY_ID SAML_IDP_METADATA_FILE SAML_SP_CERT_FILE SAML_SP_KEY_FILE BROWSER_SESSION_TTL_SECONDS PUBLIC_API_KEYS OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID CHATGPT_BASE_URL ENV_ENCRYPTION_KEY AGENTBOX_API_KEY`)
 
 type Deployment struct {
+	FileSources      map[string]map[string]string
+	DirectValues     func(string) (map[string]string, error)
 	ServiceCodeByID  map[uuid.UUID]string
 	brokerSources    map[string]bool
 	origin           *url.URL
@@ -54,6 +56,13 @@ func ReadDeployment(r io.Reader) (Deployment, error) {
 		return out, err
 	}
 	out.Services = services
+	out.FileSources = make(map[string]map[string]string)
+	for code, v := range source.Services {
+		out.FileSources[code] = make(map[string]string)
+		for field, c := range v.Credentials {
+			out.FileSources[code][field] = c.Env
+		}
+	}
 	if err := out.indexServices(); err != nil {
 		return out, err
 	}
@@ -170,7 +179,7 @@ func Resolve(in session.ConfigurationInput, profile llm.ProfileInput, harness st
 	if err := ValidateSandbox(in.Sandbox); err != nil {
 		return out, err
 	}
-	services, err := p.ValidateServiceCodes(in.Sandbox.Services, "configuration", "sandbox")
+	_, err := p.ValidateServiceCodes(in.Sandbox.Services, "configuration", "sandbox")
 	refs := append([]string{}, in.Sandbox.EnvFrom...)
 	slices.Sort(refs)
 	if err != nil {
@@ -210,7 +219,7 @@ func Resolve(in session.ConfigurationInput, profile llm.ProfileInput, harness st
 	if names == nil {
 		names = []string{}
 	}
-	out = session.ResolvedConfiguration{Version: 1, Harness: harness, Public: session.Configuration{Agent: session.AgentConfiguration{Profile: in.Agent.Profile, Model: *model, Codex: profile.Options(), OpenCode: profile.OpenCode, Instructions: instructions}, Sandbox: session.SandboxConfiguration{Template: in.Sandbox.Template, EnvNames: names, EnvFrom: refs, Services: services}, Limits: in.Limits, Hooks: hooks}}
+	out = session.ResolvedConfiguration{Version: 1, Harness: harness, Public: session.Configuration{Agent: session.AgentConfiguration{Profile: in.Agent.Profile, Model: *model, Codex: profile.Options(), OpenCode: profile.OpenCode, Instructions: instructions}, Sandbox: session.SandboxConfiguration{Template: in.Sandbox.Template, EnvNames: names, EnvFrom: refs}, Limits: in.Limits, Hooks: hooks}}
 	return out, nil
 }
 
@@ -340,7 +349,7 @@ func (s Settings) Runtime(api bool) (Deployment, *secret.Cipher, error) {
 		return p, nil, err
 	}
 	for _, ref := range s.HarnessEnvAllowlist {
-		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" {
+		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" || ref == "BROKER_ENCRYPTION_KEY" {
 			return p, nil, errors.New("HARNESS_ENV_ALLOWLIST contains a broker secret")
 		}
 	}
@@ -350,5 +359,8 @@ func (s Settings) Runtime(api bool) (Deployment, *secret.Cipher, error) {
 		}
 	}
 	c, err := secret.New(s.EnvEncryptionKey)
-	return p, c, err
+	if err != nil {
+		return p, nil, fmt.Errorf("ENV_ENCRYPTION_KEY: %w", err)
+	}
+	return p, c, nil
 }

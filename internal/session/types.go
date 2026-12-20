@@ -113,11 +113,15 @@ type AgentConfiguration struct {
 	Codex        CodexConfiguration    `json:"codex,omitzero"`
 	Instructions string                `json:"instructions"`
 }
+type ServiceRef struct {
+	Code string     `json:"code"`
+	ID   *uuid.UUID `json:"id"`
+}
 type SandboxConfiguration struct {
-	Services []string `json:"services"`
-	Template string   `json:"template"`
-	EnvNames []string `json:"env_names"`
-	EnvFrom  []string `json:"env_from"`
+	Services []ServiceRef `json:"services,omitzero"`
+	Template string       `json:"template"`
+	EnvNames []string     `json:"env_names"`
+	EnvFrom  []string     `json:"env_from"`
 }
 type Configuration struct {
 	Agent   AgentConfiguration   `json:"agent"`
@@ -216,7 +220,7 @@ type HookResult struct {
 }
 type Run struct {
 	HarnessEnvNames    []string     `json:"harness_env_names"`
-	Services           []string     `json:"services"`
+	Services           []ServiceRef `json:"services"`
 	Usage              Usage        `json:"usage"`
 	InputFingerprint   *string      `json:"input_fingerprint"`
 	EnvNames           []string     `json:"env_names"`

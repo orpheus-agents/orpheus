@@ -150,6 +150,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("invalid runtime configuration (%s)", diagnostic.Describe(err))
 	}
 	storage := &store.Store{Pool: pool, Settings: settings, Deployment: profiles, Cipher: cipher}
+	if args[0] == "serve" {
+		storage.BrokerCipher, err = config.BrokerCipher()
+		if err != nil {
+			return err
+		}
+	}
 	if err := storage.ValidateCredentialStores(ctx); err != nil {
 		return fmt.Errorf("invalid account configuration (%s)", diagnostic.Describe(err))
 	}

@@ -14,10 +14,14 @@ func (s *Server) ListBrokerRequests(ctx context.Context, r api.ListBrokerRequest
 	if err != nil {
 		return nil, err
 	}
+	codes, err := s.Store.BrokerServiceCodes(ctx, page.Items)
+	if err != nil {
+		return nil, err
+	}
 	out := api.ListBrokerRequests200JSONResponse{Items: make([]api.BrokerRequest, 0, len(page.Items)), NextCursor: page.NextCursor}
 	for _, row := range page.Items {
 		item := api.BrokerRequest{ID: strconv.FormatInt(row.ID, 10), StartedAt: row.StartedAt, DurationMs: row.DurationMs, ServiceID: row.ServiceID, Method: row.Method, RequestTarget: row.RequestTarget, Phase: row.Phase, Outcome: api.BrokerRequestOutcome(row.Outcome)}
-		if code, ok := s.Store.Deployment.ServiceCodeByID[row.ServiceID]; ok {
+		if code, ok := codes[row.ServiceID]; ok {
 			item.ServiceCode = &code
 		}
 		if row.HttpStatus != nil {

@@ -28,10 +28,11 @@ const CapacityLock int64 = 4857668146151
 const WorkerLock int64 = 4857668146152
 
 type Store struct {
-	Pool       *pgxpool.Pool
-	Settings   config.Settings
-	Deployment config.Deployment
-	Cipher     *secret.Cipher
+	Pool         *pgxpool.Pool
+	Settings     config.Settings
+	Deployment   config.Deployment
+	Cipher       *secret.Cipher
+	BrokerCipher *secret.Cipher
 }
 type SessionRecord db.Session
 
@@ -127,6 +128,10 @@ func RunViews(ctx context.Context, q db.DBTX, records []RunRecord) ([]session.Ru
 	for _, r := range records {
 		ids = append(ids, r.ID)
 	}
+	selections, err := runSelections(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	hooks, err := db.New(q).HookExecutionsForRuns(ctx, ids)
 	if err != nil {
 		return nil, err
@@ -173,9 +178,7 @@ func RunViews(ctx context.Context, q db.DBTX, records []RunRecord) ([]session.Ru
 		if v.EnvFrom == nil {
 			v.EnvFrom = []string{}
 		}
-		if v.Services == nil {
-			v.Services = []string{}
-		}
+		v.Services = append([]session.ServiceRef{}, selections[r.ID]...)
 		v.Hooks = byRun[r.ID]
 		if v.Hooks == nil {
 			v.Hooks = []session.HookResult{}
@@ -234,6 +237,10 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	for _, s := range records {
 		ids = append(ids, s.ID)
 	}
+	selections, err := sessionSelections(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
 	runs, err := runRecords(db.New(q).LatestRunsForSessions(ctx, ids))
 	if err != nil {
 		return nil, err
@@ -254,6 +261,7 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 			return nil, pgx.ErrNoRows
 		}
 		out := session.Session{AllowMultipleRuns: s.AllowMultipleRuns, Usage: s.Usage(), Namespace: s.Namespace, ExternalKey: s.ExternalKey, ID: s.ID, CreatedAt: s.CreatedAt, Configuration: s.Configuration.Public, Sandbox: s.Sandbox(), LastRunID: r.ID, LastRunCreatedAt: r.CreatedAt, Status: r.Status, Phase: r.Phase, FinalMessage: r.FinalMessage, Error: r.Error}
+		out.Configuration.Sandbox.Services = append([]session.ServiceRef{}, selections[s.ID]...)
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
 		}
@@ -727,16 +735,22 @@ func (s *Store) Accept(ctx context.Context, a Admission) (session.Acceptance, er
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		var catalog config.Deployment
+		var ids map[string]uuid.UUID
 		var runServices []string
 		var runEnvFrom []string
 		if a.RunID == uuid.Nil {
-			runServices, err = s.Deployment.ValidateServiceCodes(a.Services)
+			catalog, ids, err = s.admissionServices(ctx, tx, a)
+			if err != nil {
+				return err
+			}
+			runServices, err = catalog.ValidateServiceCodes(a.Services)
 			runEnvFrom = append([]string{}, a.EnvFrom...)
 			slices.Sort(runEnvFrom)
 			if err != nil {
 				return err
 			}
-			if err := config.ValidateRunEnvironment(a.Env, runEnvFrom, s.Deployment.EnvironmentAllowlist(s.Settings.HarnessEnvAllowlist)); err != nil {
+			if err := config.ValidateRunEnvironment(a.Env, runEnvFrom, catalog.EnvironmentAllowlist(s.Settings.HarnessEnvAllowlist)); err != nil {
 				return err
 			}
 		}
@@ -747,7 +761,7 @@ func (s *Store) Accept(ctx context.Context, a Admission) (session.Acceptance, er
 		}
 		var record SessionRecord
 		if a.Create != nil {
-			resolved, accountID, err := s.resolveProfile(ctx, tx, a.Create.Configuration)
+			resolved, accountID, err := s.resolveProfile(ctx, tx, a.Create.Configuration, catalog)
 			if err != nil {
 				return err
 			}
@@ -822,9 +836,22 @@ func (s *Store) Accept(ctx context.Context, a Admission) (session.Acceptance, er
 			if envNames == nil {
 				envNames = []string{}
 			}
-			run, err = runRecord(db.New(tx).CreateRun(ctx, db.CreateRunParams{InputFingerprint: a.InputFingerprint, ID: runID, SessionID: record.ID, Number: record.NextRunNumber, EnvSecretID: secretID, EnvNames: envNames, EnvFrom: runEnvFrom, Services: runServices}))
+			run, err = runRecord(db.New(tx).CreateRun(ctx, db.CreateRunParams{InputFingerprint: a.InputFingerprint, ID: runID, SessionID: record.ID, Number: record.NextRunNumber, EnvSecretID: secretID, EnvNames: envNames, EnvFrom: runEnvFrom}))
 			if err != nil {
 				return err
+			}
+			if a.Create != nil {
+				codes := a.Create.Configuration.Sandbox.Services
+				if len(codes) > 0 {
+					if err := db.New(tx).AddSessionServices(ctx, db.AddSessionServicesParams{SessionID: record.ID, Codes: codes, Ids: selectedIDs(codes, ids)}); err != nil {
+						return err
+					}
+				}
+			}
+			if len(runServices) > 0 {
+				if err := db.New(tx).AddRunServices(ctx, db.AddRunServicesParams{RunID: runID, Codes: runServices, Ids: selectedIDs(runServices, ids)}); err != nil {
+					return err
+				}
 			}
 			record.NextRunNumber++
 		}

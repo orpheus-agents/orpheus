@@ -55,26 +55,27 @@ func fixture(t *testing.T, endpoint string) (*Handler, *accessStore, map[string]
 		t.Fatal(err)
 	}
 	sid := uuid.New()
-	p := config.Deployment{Services: map[string]config.Service{}, ServiceCodeByID: map[uuid.UUID]string{}}
+	p := config.Deployment{FileSources: map[string]map[string]string{}, Services: map[string]config.Service{}, ServiceCodeByID: map[uuid.UUID]string{}}
 	tokens := map[string]string{}
 	for _, auth := range []string{"header", "bearer", "basic"} {
 		id := uuid.New()
 		b := &config.BrokerConfig{Auth: auth}
-		creds := map[string]config.DirectCredential{"key": {Env: "FIRST"}}
+		creds := map[string]string{"key": "FIRST"}
 		switch auth {
 		case "basic":
-			creds = map[string]config.DirectCredential{"username": {Env: "USER_NAME"}, "password": {Env: "PASSWORD"}}
+			creds = map[string]string{"username": "USER_NAME", "password": "PASSWORD"}
 		case "header":
 			b.Header = new("X-Test-Key")
 		case "bearer":
-			creds["key"] = config.DirectCredential{Env: "SECOND"}
+			creds["key"] = "SECOND"
 		}
+		p.FileSources[auth] = creds
 		p.Services[auth] = config.Service{ID: id, Endpoint: endpoint + "/v1", Delivery: "broker", Broker: b, Credentials: creds}
 		p.ServiceCodeByID[id] = auth
 		tokens[auth] = key.Sign(sid, id)
 	}
 	q := &accessStore{row: db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute)}, history: make(chan db.RecordBrokerRequestParams, 10)}
-	h := New(p, key, q)
+	h := New(p, key, q, nil)
 	t.Cleanup(h.transport.CloseIdleConnections)
 	t.Cleanup(h.Wait)
 	return h, q, tokens
@@ -229,6 +230,7 @@ func TestDenied(t *testing.T) {
 	}
 	check(401, "", nil)
 	check(401, valid+"x", nil)
+	check(401, valid, func(r *http.Request) { r.Header.Set("Referer", "https://example.test/"+tokens["bearer"]) })
 	check(401, tokens["bearer"], nil)
 	check(401, valid, func(r *http.Request) { r.Header.Add("X-Test-Key", valid) })
 	check(401, valid, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tokens["bearer"]) })
@@ -269,7 +271,7 @@ func TestRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := h.target(u)
+		v := target(u, h.redactor())
 		if want == "" && v != nil || want != "" && (v == nil || *v != want) {
 			t.Fatalf("wrong redaction, expected %q", want)
 		}
@@ -331,7 +333,7 @@ func TestIndependentServicesAndKeyRotation(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		entry := <-q.history
-		if w.Code != status || entry.Outcome != outcome || *entry.RequestTarget != "/health" {
+		if w.Code != status || entry.Outcome != outcome || (outcome == "unavailable" && entry.RequestTarget != nil) || (outcome != "unavailable" && (entry.RequestTarget == nil || *entry.RequestTarget != "/health")) {
 			t.Fatal(w.Code, entry)
 		}
 	}
@@ -339,7 +341,7 @@ func TestIndependentServicesAndKeyRotation(t *testing.T) {
 	call("header", 503, "unavailable")
 	call("bearer", 404, "upstream")
 	t.Setenv("FIRST", "rotated-secret")
-	h = New(h.deployment, h.key, q)
+	h = New(h.deployment, h.key, q, nil)
 	defer h.transport.CloseIdleConnections()
 	call("header", 503, "upstream")
 	upstream.Close()
@@ -620,7 +622,7 @@ func TestHeaderScope(t *testing.T) {
 	h, _, tokens := fixture(t, upstream.URL)
 	service := h.deployment.Services["header"]
 	service.Broker.Header = new("Accept")
-	scoped := New(h.deployment, h.key, h.queries)
+	scoped := New(h.deployment, h.key, h.queries, nil)
 	defer scoped.Wait()
 	defer scoped.transport.CloseIdleConnections()
 	for _, tc := range []struct {
@@ -636,6 +638,7 @@ func TestHeaderScope(t *testing.T) {
 		r := httptest.NewRequest("GET", "/items", nil)
 		r.Header.Set("Authorization", "Bearer "+tokens["bearer"])
 		r.Header["Accept"] = tc.values
+		r.Header.Set("Referer", "https://example.test/orb1.settings")
 		w := httptest.NewRecorder()
 		scoped.ServeHTTP(w, r)
 		if w.Code != tc.want {
