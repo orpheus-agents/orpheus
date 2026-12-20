@@ -2745,7 +2745,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                 '503':
-                    description: Authentication temporarily unavailable
+                    description: Authentication or service catalog storage temporarily unavailable
                     content:
                         application/json:
                             schema:
