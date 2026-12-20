@@ -46,46 +46,6 @@ func (q *Queries) AddSessionServices(ctx context.Context, arg AddSessionServices
 	return err
 }
 
-const brokerService = `-- name: BrokerService :one
-SELECT s.id, s.code, s.name, s.description, s.endpoint, s.delivery, s.broker, s.environment, s.credentials, s.secret_id, s.created_at, s.updated_at, k.nonce, k.ciphertext
-FROM services s LEFT JOIN secrets k ON s.id=$1 AND s.delivery='broker' AND k.id=s.secret_id
-WHERE s.id=$1 OR s.code=$2
-ORDER BY (s.id=$1) DESC LIMIT 1
-`
-
-type BrokerServiceParams struct {
-	ID       uuid.UUID `json:"id"`
-	FileCode string    `json:"file_code"`
-}
-
-type BrokerServiceRow struct {
-	Service    Service `json:"service"`
-	Nonce      []byte  `json:"nonce"`
-	Ciphertext []byte  `json:"ciphertext"`
-}
-
-func (q *Queries) BrokerService(ctx context.Context, arg BrokerServiceParams) (BrokerServiceRow, error) {
-	row := q.db.QueryRow(ctx, brokerService, arg.ID, arg.FileCode)
-	var i BrokerServiceRow
-	err := row.Scan(
-		&i.Service.ID,
-		&i.Service.Code,
-		&i.Service.Name,
-		&i.Service.Description,
-		&i.Service.Endpoint,
-		&i.Service.Delivery,
-		&i.Service.Broker,
-		&i.Service.Environment,
-		&i.Service.Credentials,
-		&i.Service.SecretID,
-		&i.Service.CreatedAt,
-		&i.Service.UpdatedAt,
-		&i.Nonce,
-		&i.Ciphertext,
-	)
-	return i, err
-}
-
 const deleteService = `-- name: DeleteService :execrows
 DELETE FROM services WHERE id=$1
 `

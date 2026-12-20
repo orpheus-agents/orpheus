@@ -152,6 +152,7 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 	call("PATCH", url, basic, 503)
 	s.BrokerCipher, _ = secret.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
 	call("PATCH", url, basic, 200)
+	assertServiceProblem(t, call("PATCH", url, `{"secrets":{"password":"bad\npass"}}`, 422), "validation_error", []any{"body", "secrets", "password"})
 	assertServiceProblem(t, call("PATCH", url, `{"secrets":{"username":"bad:login"}}`, 422), "validation_error", []any{"body", "secrets", "username"})
 	call("PATCH", url, `{"delivery":"direct"}`, 422)
 	call("PATCH", url, `{"delivery":"direct","broker":null,"credentials":{"username":"USER_NAME","password":"UPDATED"}}`, 200)

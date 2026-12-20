@@ -27,12 +27,6 @@ SELECT sqlc.embed(s), k.nonce, k.ciphertext
 FROM services s LEFT JOIN secrets k ON s.delivery='direct' AND k.id=s.secret_id
 WHERE s.code = ANY($1::text[]);
 
--- name: BrokerService :one
-SELECT sqlc.embed(s), k.nonce, k.ciphertext
-FROM services s LEFT JOIN secrets k ON s.id=sqlc.arg(id) AND s.delivery='broker' AND k.id=s.secret_id
-WHERE s.id=sqlc.arg(id) OR s.code=sqlc.arg(file_code)
-ORDER BY (s.id=sqlc.arg(id)) DESC LIMIT 1;
-
 -- name: ServiceCodes :many
 SELECT id, code FROM services WHERE id=ANY($1::uuid[]);
 

@@ -160,21 +160,24 @@ func TestServiceLargeArchive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	access := func(code string, allowed bool) {
-		row, err := q.BrokerAccess(ctx, db.BrokerAccessParams{SessionID: sid, Code: code})
+	if _, err := tx.Exec(ctx, `UPDATE services SET delivery='broker',broker='{"auth":"bearer"}'`); err != nil {
+		t.Fatal(err)
+	}
+	access := func(id uuid.UUID, allowed bool) {
+		row, err := q.BrokerAccess(ctx, db.BrokerAccessParams{SessionID: sid, ServiceID: id})
 		if err != nil || time.Now().Before(row.AccessUntil) != allowed {
-			t.Fatal(code, err)
+			t.Fatal(id, err)
 		}
 	}
-	access("base", true)
-	access("hook", false)
+	access(base, true)
+	access(hook, false)
 	if _, err := tx.Exec(ctx, "UPDATE runs SET phase='before_run' WHERE id=$1", rid); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, "INSERT INTO hook_executions(id,session_id,run_id,name,status,deadline_at) VALUES($1,$2,$3,'before_run','running',now()+interval '1 minute')", uuid.New(), sid, rid); err != nil {
 		t.Fatal(err)
 	}
-	access("hook", true)
+	access(hook, true)
 	for _, id := range []uuid.UUID{hook, base} {
 		var key uuid.UUID
 		if err := tx.QueryRow(ctx, "SELECT secret_id FROM services WHERE id=$1", id).Scan(&key); err != nil {

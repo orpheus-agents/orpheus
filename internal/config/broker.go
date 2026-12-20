@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,6 +20,9 @@ type BrokerConfig struct {
 	Header *string `toml:"header" json:"header,omitempty"`
 }
 
+// RFC 6750 section 2.1 and RFC 7617 section 2.
+var bearerToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
 // Validate the exact bytes that the upstream receives. Basic encodes both
 // fields together and uses the first colon to separate them.
 func (b *BrokerConfig) ValidCredential(field, value string) bool {
@@ -26,10 +30,10 @@ func (b *BrokerConfig) ValidCredential(field, value string) bool {
 		return true
 	}
 	if b.Auth == "basic" {
-		return field != "username" || !strings.Contains(value, ":")
+		return (field != "username" || !strings.Contains(value, ":")) && !strings.ContainsFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f })
 	}
-	if b.Auth == "bearer" && strings.ContainsAny(value, " \t") {
-		return false
+	if b.Auth == "bearer" {
+		return bearerToken.MatchString(value)
 	}
 	return httpguts.ValidHeaderFieldValue(value) && strings.Trim(value, " \t") == value
 }

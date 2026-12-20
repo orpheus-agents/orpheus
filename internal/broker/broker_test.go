@@ -679,7 +679,3 @@ func TestServiceIdentityChangeRevokesOldToken(t *testing.T) {
 		t.Fatal("history attributed to the wrong service")
 	}
 }
-
-func (*accessStore) BrokerService(context.Context, db.BrokerServiceParams) (db.BrokerServiceRow, error) {
-	return db.BrokerServiceRow{}, pgx.ErrNoRows
-}

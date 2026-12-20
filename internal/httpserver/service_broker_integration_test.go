@@ -4,6 +4,7 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/internal/api"
 	"github.com/orpheus-agents/orpheus/internal/broker"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
@@ -20,6 +22,32 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
+
+type brokerTransition struct {
+	db.DBTX
+	afterRead func()
+}
+
+type brokerRow struct {
+	pgx.Row
+	afterRead func()
+}
+
+func (r brokerRow) Scan(dest ...any) error {
+	err := r.Row.Scan(dest...)
+	r.afterRead()
+	return err
+}
+
+func (q *brokerTransition) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	row := q.DBTX.QueryRow(ctx, query, args...)
+	if q.afterRead == nil {
+		return row
+	}
+	fn := q.afterRead
+	q.afterRead = nil
+	return brokerRow{row, fn}
+}
 
 func TestLiveServiceResolution(t *testing.T) {
 	server, s := testServer(t)
@@ -39,7 +67,8 @@ func TestLiveServiceResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := broker.New(s.Deployment, key, db.New(s.Pool), s.BrokerCipher)
+	queries := &brokerTransition{DBTX: s.Pool}
+	h := broker.New(s.Deployment, key, db.New(queries), s.BrokerCipher)
 	defer h.Wait()
 	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", strings.Replace(validBody, `"sandbox":{`, `"sandbox":{"services":["demo"],`, 1), uuid.NewString(), 202))
 	if _, err := s.Pool.Exec(ctx, "UPDATE sessions SET sandbox_state='ready' WHERE id=$1", a.SessionID); err != nil {
@@ -71,9 +100,24 @@ func TestLiveServiceResolution(t *testing.T) {
 	body := fmt.Sprintf(`{"code":"demo","name":"Demo","description":"Example","endpoint":%q,"delivery":"broker","broker":{"auth":"header","header":"X-New-Key"},"environment":{"URL":{"from":"endpoint"}},"credentials":{"key":"TOKEN"},"secrets":{"key":"db-secret"}}`, upstream.URL)
 	assertServiceProblem(t, externalRequest(t, server, "POST", path, strings.Replace(body, "db-secret", `bad\nvalue`, 1), "", 422), "validation_error", []any{"body", "secrets", "key"})
 	externalRequest(t, server, "POST", path, strings.Replace(body, `"TOKEN"`, `"URL"`, 1), "", 422)
-	service := decodeHTTP[api.ServiceDetails](t, externalRequest(t, server, "POST", path, body, "", 201))
+	// Between the first database read and forwarding, replace the file
+	// service and open access. The old token was never valid in this window.
+	ready := func(state string) {
+		t.Helper()
+		if _, err := s.Pool.Exec(ctx, "UPDATE sessions SET sandbox_state=$2 WHERE id=$1", a.SessionID, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready("paused")
+	var service api.ServiceDetails
+	queries.afterRead = func() {
+		service = decodeHTTP[api.ServiceDetails](t, externalRequest(t, server, "POST", path, body, "", 201))
+		ready("ready")
+	}
+	check(old, "X-New-Key", 403, "")
 	uri := path + "/" + service.ID.String()
 	check(old, "X-New-Key", 403, "")
+	assertServiceProblem(t, externalRequest(t, server, "PATCH", uri, `{"broker":{"auth":"bearer"},"secrets":{"key":"invalid,key"}}`, "", 422), "validation_error", []any{"body", "secrets", "key"})
 	check(service.ID, "X-Wrong", 401, "")
 	externalRequest(t, server, "PATCH", uri, `{"secrets":{"key":"invalid\r\nvalue"}}`, "", 422)
 	check(service.ID, "X-New-Key", 204, "db-secret")

@@ -3,6 +3,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -19,7 +20,6 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
 	"github.com/orpheus-agents/orpheus/internal/secret"
-	"github.com/orpheus-agents/orpheus/internal/store"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -27,7 +27,6 @@ import (
 )
 
 type Queries interface {
-	BrokerService(context.Context, db.BrokerServiceParams) (db.BrokerServiceRow, error)
 	BrokerAccess(context.Context, db.BrokerAccessParams) (db.BrokerAccessRow, error)
 	RecordBrokerRequest(context.Context, db.RecordBrokerRequestParams) (int64, error)
 }
@@ -151,21 +150,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.session, e.ServiceID = sid, id
-	s, encrypted, err := h.service(r.Context(), id)
-	if err != nil {
-		e.fail(w, r, 503, "unavailable")
-		return
-	}
-	e.code = s.Code
-	if s.Broker == nil {
-		e.fail(w, r, 403, "denied")
-		return
-	}
-	if c.auth != s.Broker.Auth || (s.Broker.Header != nil && !strings.EqualFold(*s.Broker.Header, c.header)) {
-		e.fail(w, r, 401, "denied")
-		return
-	}
-	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, Code: e.code})
+	e.code = h.deployment.ServiceCodeByID[id]
+	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, ServiceID: id, Code: e.code})
 	if errors.Is(err, pgx.ErrNoRows) {
 		e.fail(w, r, 403, "denied")
 		return
@@ -173,6 +159,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(r.Context(), "Broker access lookup failed", "session_id", sid, "service", e.code, "error_type", diagnostic.Describe(err))
 		e.fail(w, r, 503, "unavailable")
+		return
+	}
+	s := h.deployment.Services[e.code]
+	if access.Settings != nil {
+		s = config.Service{}
+		if json.Unmarshal(access.Settings, &s) != nil || s.ID != id || s.Validate() != nil {
+			e.fail(w, r, 503, "unavailable")
+			return
+		}
+		e.code = s.Code
+	}
+	if s.Broker == nil {
+		e.fail(w, r, 403, "denied")
+		return
+	}
+	if c.auth != s.Broker.Auth || (s.Broker.Header != nil && !strings.EqualFold(*s.Broker.Header, c.header)) {
+		e.fail(w, r, 401, "denied")
 		return
 	}
 	e.RunID, e.Phase = access.RunID, access.Phase
@@ -187,8 +190,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	values := map[string]string{}
-	if encrypted != nil {
-		values, err = h.cipher.DecryptService(id, encrypted)
+	if access.Settings != nil {
+		values, err = h.cipher.DecryptService(id, &secret.Value{Nonce: access.Nonce, Ciphertext: access.Ciphertext})
 		if err != nil {
 			e.fail(w, r, 503, "unavailable")
 			return
@@ -211,22 +214,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	e.Method, _ = redactor.Clean(r.Method)
 	e.RequestTarget = target(r.URL, redactor)
 	h.forward(w, r, &e, s, values, access.AccessUntil)
-}
-
-// A file UUID stops granting access as soon as the database owns its code.
-func (h *Handler) service(ctx context.Context, id uuid.UUID) (config.Service, *secret.Value, error) {
-	code := h.deployment.ServiceCodeByID[id]
-	row, err := h.queries.BrokerService(ctx, db.BrokerServiceParams{ID: id, FileCode: code})
-	if errors.Is(err, pgx.ErrNoRows) {
-		v := h.deployment.Services[code]
-		v.Code = code
-		return v, nil, nil
-	}
-	if err != nil || row.Service.ID != id || row.Service.Delivery != "broker" {
-		return config.Service{}, nil, err
-	}
-	v, err := store.ServiceSettings(row.Service)
-	return v, &secret.Value{Nonce: row.Nonce, Ciphertext: row.Ciphertext}, err
 }
 
 func (h *Handler) redactor() *diagnostic.Redactor {

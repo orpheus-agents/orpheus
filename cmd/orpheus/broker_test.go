@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/internal/broker"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/config"
@@ -120,8 +119,4 @@ func TestBrokerDrainsHistory(t *testing.T) {
 	default:
 		t.Fatal("shutdown returned before recording stream history")
 	}
-}
-
-func (shutdownHistory) BrokerService(context.Context, db.BrokerServiceParams) (db.BrokerServiceRow, error) {
-	return db.BrokerServiceRow{}, pgx.ErrNoRows
 }
