@@ -22,6 +22,7 @@ can redirect a saved credential or deliver it directly to the sandbox.
 }
 ```
 
+Assign each client variable only once within a service.
 Use literals only for public settings. The client receives the URL including
 its path, the host including any port, and the secret as `HELPDESK_TOKEN`.
 With [broker delivery](service-broker.md), the client receives the broker

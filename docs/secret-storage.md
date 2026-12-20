@@ -55,11 +55,17 @@ blocking transaction and retry before continuing the rollout.
 
 ## Rollback
 
+For schemas at version 42 or later, follow the
+[service catalog cutover and downgrade guide](services.md#upgrading).
+
+### Migration 28 only
+
 Rolling back the image to v0.9.0 requires no schema rollback. For v0.8.0,
 stop writers and run `migrate down` once using the image that applied migration
 28 before starting the older version. This restores both legacy columns and their values without
 the encryption key. Earlier versions require a separate offline rollback plan.
 
+### Migration 35
 
 Migration 35 converts existing service snapshots to codes and removes the
 references contributed by those snapshots from explicit `env_from`. A manual

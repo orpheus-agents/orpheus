@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,6 +110,16 @@ func applyService(old config.Service, raw json.RawMessage) (config.Service, map[
 	v.Description = strings.TrimSpace(v.Description)
 	if err := v.Validate(); err != nil {
 		return config.Service{}, nil, err
+	}
+	// One database record owns each of its destinations exactly once.
+	// Different services can still share destinations at execution time.
+	assigned := make(map[string]bool, len(v.Credentials))
+	for _, field := range slices.Sorted(maps.Keys(v.Credentials)) {
+		name := v.Credentials[field]
+		if _, exists := v.Environment[name]; exists || assigned[name] {
+			return config.Service{}, nil, invalidService("credentials", field)
+		}
+		assigned[name] = true
 	}
 	var values map[string]string
 	if data, ok := fields["secrets"]; ok {

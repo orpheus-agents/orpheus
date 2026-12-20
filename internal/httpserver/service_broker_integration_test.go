@@ -70,6 +70,7 @@ func TestLiveServiceResolution(t *testing.T) {
 	const path = "/api/v1/services"
 	body := fmt.Sprintf(`{"code":"demo","name":"Demo","description":"Example","endpoint":%q,"delivery":"broker","broker":{"auth":"header","header":"X-New-Key"},"environment":{"URL":{"from":"endpoint"}},"credentials":{"key":"TOKEN"},"secrets":{"key":"db-secret"}}`, upstream.URL)
 	assertServiceProblem(t, externalRequest(t, server, "POST", path, strings.Replace(body, "db-secret", `bad\nvalue`, 1), "", 422), "validation_error", []any{"body", "secrets", "key"})
+	externalRequest(t, server, "POST", path, strings.Replace(body, `"TOKEN"`, `"URL"`, 1), "", 422)
 	service := decodeHTTP[api.ServiceDetails](t, externalRequest(t, server, "POST", path, body, "", 201))
 	uri := path + "/" + service.ID.String()
 	check(old, "X-New-Key", 403, "")

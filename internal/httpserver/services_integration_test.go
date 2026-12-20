@@ -120,10 +120,13 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 		}
 	}
 	get(old, nil)
+	assertServiceProblem(t, call("POST", path, strings.Replace(body, "PASSWORD", "HOST", 1), 422), "validation_error", []any{"body", "credentials", "password"})
 	created := decodeHTTP[api.ServiceDetails](t, call("POST", path, body, 201))
 	url := path + "/" + created.ID.String()
 	call("POST", path, body, 409)
 	call("GET", url, "", 200)
+	assertServiceProblem(t, call("PATCH", url, `{"credentials":{"username":"USER_NAME","password":"REGION"}}`, 422), "validation_error", []any{"body", "credentials", "password"})
+	call("PATCH", url, `{"credentials":{"username":"USER_NAME","password":"USER_NAME"}}`, 422)
 	current := admit()
 	get(current, &created.ID)
 	get(old, nil)
