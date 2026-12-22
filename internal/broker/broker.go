@@ -3,7 +3,6 @@ package broker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -17,9 +16,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
-	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
 	"github.com/orpheus-agents/orpheus/internal/secret"
+	"github.com/orpheus-agents/orpheus/internal/store"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -32,20 +31,19 @@ type Queries interface {
 }
 
 type Handler struct {
-	writes     sync.WaitGroup
-	deployment config.Deployment
-	key        *token.Key
-	queries    Queries
-	cipher     *secret.Cipher
-	transport  *http.Transport
-	count      *prometheus.CounterVec
-	duration   *prometheus.HistogramVec
+	writes    sync.WaitGroup
+	key       *token.Key
+	queries   Queries
+	cipher    *secret.Cipher
+	transport *http.Transport
+	count     *prometheus.CounterVec
+	duration  *prometheus.HistogramVec
 }
 
-func New(p config.Deployment, key *token.Key, q Queries, cipher *secret.Cipher) *Handler {
+func New(key *token.Key, q Queries, cipher *secret.Cipher) *Handler {
 	labels := []string{"service", "outcome"}
 	h := &Handler{
-		deployment: p, key: key, queries: q,
+		key: key, queries: q,
 		cipher: cipher,
 		transport: &http.Transport{
 			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
@@ -150,26 +148,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.session, e.ServiceID = sid, id
-	e.code = h.deployment.ServiceCodeByID[id]
-	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, ServiceID: id, Code: e.code})
+	access, err := h.queries.BrokerAccess(r.Context(), db.BrokerAccessParams{SessionID: sid, ServiceID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		e.fail(w, r, 403, "denied")
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(r.Context(), "Broker access lookup failed", "session_id", sid, "service", e.code, "error_type", diagnostic.Describe(err))
+		slog.ErrorContext(r.Context(), "Broker access lookup failed", "session_id", sid, "service_id", id, "error_type", diagnostic.Describe(err))
 		e.fail(w, r, 503, "unavailable")
 		return
 	}
-	s := h.deployment.Services[e.code]
-	if access.Settings != nil {
-		s = config.Service{}
-		if json.Unmarshal(access.Settings, &s) != nil || s.ID != id || s.Validate() != nil {
-			e.fail(w, r, 503, "unavailable")
-			return
-		}
-		e.code = s.Code
+	s, err := store.ServiceSettings(access.Service)
+	if err != nil || s.ID != id {
+		e.fail(w, r, 503, "unavailable")
+		return
 	}
+	e.code = s.Code
 	if s.Broker == nil {
 		e.fail(w, r, 403, "denied")
 		return
@@ -189,17 +183,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.fail(w, r, 403, "denied")
 		return
 	}
-	values := map[string]string{}
-	if access.Settings != nil {
-		values, err = h.cipher.DecryptService(id, &secret.Value{Nonce: access.Nonce, Ciphertext: access.Ciphertext})
-		if err != nil {
-			e.fail(w, r, 503, "unavailable")
-			return
-		}
-	} else {
-		for field, name := range h.deployment.FileSources[e.code] {
-			values[field] = os.Getenv(name)
-		}
+	values, err := h.cipher.DecryptService(id, &secret.Value{Nonce: access.Nonce, Ciphertext: access.Ciphertext})
+	if err != nil {
+		e.fail(w, r, 503, "unavailable")
+		return
 	}
 	for field := range s.Credentials {
 		if values[field] == "" {
@@ -207,24 +194,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	redactor := h.redactor()
+	redactor := new(diagnostic.Redactor)
+	redactor.Add(os.Getenv("BROKER_SIGNING_KEY"), os.Getenv("BROKER_ENCRYPTION_KEY"))
 	for _, v := range values {
 		redactor.Add(v)
 	}
 	e.Method, _ = redactor.Clean(r.Method)
 	e.RequestTarget = target(r.URL, redactor)
 	h.forward(w, r, &e, s, values, access.AccessUntil)
-}
-
-func (h *Handler) redactor() *diagnostic.Redactor {
-	r := new(diagnostic.Redactor)
-	r.Add(os.Getenv("BROKER_SIGNING_KEY"), os.Getenv("BROKER_ENCRYPTION_KEY"))
-	for code, fields := range h.deployment.FileSources {
-		if h.deployment.Services[code].Broker != nil {
-			for _, name := range fields {
-				r.Add(os.Getenv(name))
-			}
-		}
-	}
-	return r
 }

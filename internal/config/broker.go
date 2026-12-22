@@ -9,15 +9,14 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/secret"
 	"golang.org/x/net/http/httpguts"
 )
 
 type BrokerConfig struct {
-	Auth   string  `toml:"auth" json:"auth"`
-	Header *string `toml:"header" json:"header,omitempty"`
+	Auth   string  `json:"auth"`
+	Header *string `json:"header,omitempty"`
 }
 
 // RFC 6750 section 2.1 and RFC 7617 section 2.
@@ -74,35 +73,8 @@ func (s Service) validBroker() bool {
 	return false
 }
 
-func (p *Deployment) indexServices() error {
-	p.ServiceCodeByID = make(map[uuid.UUID]string)
-	p.brokerSources = make(map[string]bool)
-	for code, s := range p.Services {
-		if s.ID == uuid.Nil || p.ServiceCodeByID[s.ID] != "" {
-			return fmt.Errorf("service %q requires a unique nonzero UUID", code)
-		}
-		p.ServiceCodeByID[s.ID] = code
-		if s.Broker != nil {
-			for _, c := range p.FileSources[code] {
-				p.brokerSources[c] = true
-			}
-		}
-	}
-	for code, s := range p.Services {
-		if s.Broker != nil {
-			continue
-		}
-		for _, c := range p.FileSources[code] {
-			if p.brokerSources[c] {
-				return fmt.Errorf("direct service %q uses a broker credential", code)
-			}
-		}
-	}
-	return nil
-}
-
 func (p *Deployment) setupWorker() error {
-	if len(p.brokerSources) == 0 && os.Getenv("BROKER_PUBLIC_URL") == "" && os.Getenv("BROKER_SIGNING_KEY") == "" {
+	if os.Getenv("BROKER_PUBLIC_URL") == "" && os.Getenv("BROKER_SIGNING_KEY") == "" {
 		return nil
 	}
 	origin := os.Getenv("BROKER_PUBLIC_URL")

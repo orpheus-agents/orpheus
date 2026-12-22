@@ -1,5 +1,5 @@
 # Infrastructure configuration shared by API and worker.
-# Create LLM accounts, model profiles and sandbox templates through the API or UI.
+# Create LLM accounts, model profiles, sandbox templates and services through the API or UI.
 
 # Optional S3 store for account authorization files:
 # [credential_stores.main]

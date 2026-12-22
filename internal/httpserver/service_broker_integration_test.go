@@ -17,7 +17,6 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/api"
 	"github.com/orpheus-agents/orpheus/internal/broker"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
-	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/secret"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
@@ -55,21 +54,19 @@ func TestLiveServiceResolution(t *testing.T) {
 	got := make(chan string, 10)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got <- r.Header.Get("X-New-Key"); w.WriteHeader(204) }))
 	defer upstream.Close()
-	old := uuid.New()
-	s.Deployment = config.Deployment{
-		ServiceCodeByID: map[uuid.UUID]string{old: "demo"},
-		FileSources:     map[string]map[string]string{"demo": {"key": "FILE_KEY"}},
-		Services:        map[string]config.Service{"demo": {ID: old, Delivery: "broker", Endpoint: upstream.URL, Broker: &config.BrokerConfig{Auth: "header", Header: new("X-New-Key")}, Credentials: map[string]string{"key": "TOKEN"}}},
-	}
-	t.Setenv("FILE_KEY", "file-secret")
 	s.BrokerCipher, _ = secret.New(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
 	key, err := token.ParseKey(base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	queries := &brokerTransition{DBTX: s.Pool}
-	h := broker.New(s.Deployment, key, db.New(queries), s.BrokerCipher)
+	h := broker.New(key, db.New(queries), s.BrokerCipher)
 	defer h.Wait()
+	const path = "/api/v1/services"
+	body := fmt.Sprintf(`{"code":"demo","name":"Demo","description":"Example","endpoint":%q,"delivery":"broker","broker":{"auth":"header","header":"X-New-Key"},"environment":{"URL":{"from":"endpoint"}},"credentials":{"key":"TOKEN"},"secrets":{"key":"db-secret"}}`, upstream.URL)
+	assertServiceProblem(t, externalRequest(t, server, "POST", path, strings.Replace(body, "db-secret", `bad\nvalue`, 1), "", 422), "validation_error", []any{"body", "secrets", "key"})
+	externalRequest(t, server, "POST", path, strings.Replace(body, `"TOKEN"`, `"URL"`, 1), "", 422)
+	old := decodeHTTP[api.ServiceDetails](t, externalRequest(t, server, "POST", path, body, "", 201)).ID
 	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", strings.Replace(validBody, `"sandbox":{`, `"sandbox":{"services":["demo"],`, 1), uuid.NewString(), 202))
 	if _, err := s.Pool.Exec(ctx, "UPDATE sessions SET sandbox_state='ready' WHERE id=$1", a.SessionID); err != nil {
 		t.Fatal(err)
@@ -95,13 +92,9 @@ func TestLiveServiceResolution(t *testing.T) {
 			t.Fatal("unexpected forwarding")
 		}
 	}
-	check(old, "X-New-Key", 204, "file-secret")
-	const path = "/api/v1/services"
-	body := fmt.Sprintf(`{"code":"demo","name":"Demo","description":"Example","endpoint":%q,"delivery":"broker","broker":{"auth":"header","header":"X-New-Key"},"environment":{"URL":{"from":"endpoint"}},"credentials":{"key":"TOKEN"},"secrets":{"key":"db-secret"}}`, upstream.URL)
-	assertServiceProblem(t, externalRequest(t, server, "POST", path, strings.Replace(body, "db-secret", `bad\nvalue`, 1), "", 422), "validation_error", []any{"body", "secrets", "key"})
-	externalRequest(t, server, "POST", path, strings.Replace(body, `"TOKEN"`, `"URL"`, 1), "", 422)
-	// Between the first database read and forwarding, replace the file
-	// service and open access. The old token was never valid in this window.
+	check(old, "X-New-Key", 204, "db-secret")
+	// Recreate the service and resume the session between lookup and forwarding.
+	// The original token must not gain access through the new record.
 	ready := func(state string) {
 		t.Helper()
 		if _, err := s.Pool.Exec(ctx, "UPDATE sessions SET sandbox_state=$2 WHERE id=$1", a.SessionID, state); err != nil {
@@ -111,6 +104,7 @@ func TestLiveServiceResolution(t *testing.T) {
 	ready("paused")
 	var service api.ServiceDetails
 	queries.afterRead = func() {
+		externalRequest(t, server, "DELETE", path+"/"+old.String(), "", "", 204)
 		service = decodeHTTP[api.ServiceDetails](t, externalRequest(t, server, "POST", path, body, "", 201))
 		ready("ready")
 	}
@@ -135,5 +129,5 @@ func TestLiveServiceResolution(t *testing.T) {
 	}
 	externalRequest(t, server, "DELETE", uri, "", "", 204)
 	check(service.ID, "X-New-Key", 403, "")
-	check(old, "X-New-Key", 204, "file-secret")
+	check(old, "X-New-Key", 403, "")
 }

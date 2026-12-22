@@ -4,12 +4,12 @@ package worker
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
@@ -19,16 +19,13 @@ func TestServiceEnvironmentScope(t *testing.T) {
 	if _, err := s.Cancel(t.Context(), initial.SessionID, initial.RunID); err != nil {
 		t.Fatal(err)
 	}
-	s.Deployment.Services = map[string]config.Service{
-		"session": {Name: "Session", Description: "Agent service", Credentials: map[string]string{"session_service_env": "SESSION_SERVICE_ENV"}},
-		"run":     {Name: "Run", Description: "Hook service", Credentials: map[string]string{"run_service_env": "RUN_SERVICE_ENV"}},
+	for code, name := range map[string]string{"session": "SESSION_SERVICE_ENV", "run": "RUN_SERVICE_ENV"} {
+		body := fmt.Sprintf(`{"code":%q,"name":"Test","description":"Example","delivery":"direct","endpoint":"https://example.test","environment":{"HOST":{"from":"endpoint"}},"credentials":{"key":%q},"secrets":{"key":%q}}`, code, name, code+"-value")
+		if _, err := s.SaveService(t.Context(), nil, []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(name, "unrelated-worker-value")
 	}
-	s.Deployment.FileSources = map[string]map[string]string{}
-	for code, v := range s.Deployment.Services {
-		s.Deployment.FileSources[code] = v.Credentials
-	}
-	t.Setenv("SESSION_SERVICE_ENV", "session-value")
-	t.Setenv("RUN_SERVICE_ENV", "run-value")
 	a, err := s.Accept(t.Context(), store.Admission{Key: uuid.New(), Create: &session.CreateSession{
 		Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "p"}, Sandbox: session.SandboxInput{Template: "codex", Services: []string{"session"}}, Limits: session.Limits{RunTimeoutSeconds: 3600}, Hooks: &session.HooksInput{AfterCreate: new("#!/bin/sh\n# after_create\n"), BeforeRun: new("#!/bin/sh\n# before_run\n"), AfterRun: new("#!/bin/sh\n# after_run\n"), BeforeRemove: new("#!/bin/sh\n# before_remove\n")}},
 		Messages:      []session.TextMessage{{Text: "task"}}, Services: []string{"run"},

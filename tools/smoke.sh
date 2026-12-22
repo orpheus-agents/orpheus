@@ -61,8 +61,7 @@ for command in serve worker; do
         orpheus:local "$command" >/dev/null
  done
 docker run -d --name "$broker_name" --network "$network" \
-    -v "$config:/etc/orpheus.toml:ro" \
-    -e ORPHEUS_CONFIG_FILE=/etc/orpheus.toml -e DATABASE_URL="$database_url" \
+    -e DATABASE_URL="$database_url" \
     -e BROKER_SIGNING_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
     orpheus:local broker >/dev/null
 ready=false

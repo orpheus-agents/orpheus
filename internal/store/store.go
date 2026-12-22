@@ -735,22 +735,21 @@ func (s *Store) Accept(ctx context.Context, a Admission) (session.Acceptance, er
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		var catalog config.Deployment
-		var ids map[string]uuid.UUID
+		var ids config.ServiceIDs
 		var runServices []string
 		var runEnvFrom []string
 		if a.RunID == uuid.Nil {
-			catalog, ids, err = s.admissionServices(ctx, tx, a)
+			ids, err = admissionServices(ctx, tx, a)
 			if err != nil {
 				return err
 			}
-			runServices, err = catalog.ValidateServiceCodes(a.Services)
+			runServices, err = ids.ValidateServiceCodes(a.Services)
 			runEnvFrom = append([]string{}, a.EnvFrom...)
 			slices.Sort(runEnvFrom)
 			if err != nil {
 				return err
 			}
-			if err := config.ValidateRunEnvironment(a.Env, runEnvFrom, catalog.EnvironmentAllowlist(s.Settings.HarnessEnvAllowlist)); err != nil {
+			if err := config.ValidateRunEnvironment(a.Env, runEnvFrom, s.Settings.HarnessEnvAllowlist); err != nil {
 				return err
 			}
 		}
@@ -761,7 +760,7 @@ func (s *Store) Accept(ctx context.Context, a Admission) (session.Acceptance, er
 		}
 		var record SessionRecord
 		if a.Create != nil {
-			resolved, accountID, err := s.resolveProfile(ctx, tx, a.Create.Configuration, catalog)
+			resolved, accountID, err := s.resolveProfile(ctx, tx, a.Create.Configuration, ids)
 			if err != nil {
 				return err
 			}

@@ -19,7 +19,7 @@ ORDER BY id ASC LIMIT sqlc.arg(page_size);
 -- name: BrokerAccess :one
 -- One snapshot for settings, secrets, selection, phase and deadline. Hook phase names may outlive
 -- the hook. Only a running hook can activate the extra run-level services.
-SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CASE
+SELECT r.id AS run_id, sqlc.embed(d), k.nonce, k.ciphertext, CASE
     WHEN h.id IS NOT NULL THEN h.name
     WHEN r.execution_started_at IS NOT NULL THEN 'agent'
     ELSE 'preparation' END::text AS phase,
@@ -27,11 +27,11 @@ SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CA
     WHEN s.sandbox_state <> 'ready' THEN NULL
     WHEN h.id IS NOT NULL THEN
       CASE WHEN h.deadline_at > now() AND h.stop_reason IS NULL AND (r.cancel_requested_at IS NULL OR h.name = 'after_run')
-        AND (EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = COALESCE(d.code, sqlc.arg(code)::text))
-          OR (h.name IN ('before_run','after_run') AND EXISTS (SELECT FROM run_services WHERE run_id = r.id AND service_code = COALESCE(d.code, sqlc.arg(code)::text))))
+        AND (EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = d.code)
+          OR (h.name IN ('before_run','after_run') AND EXISTS (SELECT FROM run_services WHERE run_id = r.id AND service_code = d.code)))
       THEN h.deadline_at END
     WHEN r.status IN ('starting','running') AND r.cancel_requested_at IS NULL AND r.agent_status IS NULL
-      AND EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = COALESCE(d.code, sqlc.arg(code)::text))
+      AND EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = d.code)
     THEN CASE WHEN r.execution_started_at IS NOT NULL THEN CASE WHEN r.deadline_at > now() THEN r.deadline_at END
       WHEN r.status = 'starting' THEN (
         SELECT o.attempted_at + interval '5 minutes' FROM operations o
@@ -42,10 +42,6 @@ SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CA
   END, 'epoch'::timestamptz)::timestamptz AS access_until
 FROM sessions s JOIN runs r ON r.session_id = s.id
 LEFT JOIN hook_executions h ON h.run_id = r.id AND h.name = r.phase AND h.status = 'running'
-LEFT JOIN services d ON d.id = sqlc.arg(service_id)
-LEFT JOIN secrets k ON d.delivery = 'broker' AND k.id = d.secret_id
--- A file token is usable only while no database service owns that code.
-WHERE (d.delivery = 'broker' OR (d.id IS NULL AND NOT EXISTS (
-    SELECT FROM services f WHERE f.code = sqlc.arg(code)::text
-  )))
-  AND s.id = sqlc.arg(session_id) AND r.status IN ('accepted','starting','running','cancelling','finalizing');
+JOIN services d ON d.id = sqlc.arg(service_id) AND d.delivery = 'broker'
+LEFT JOIN secrets k ON k.id = d.secret_id
+WHERE s.id = sqlc.arg(session_id) AND r.status IN ('accepted','starting','running','cancelling','finalizing');

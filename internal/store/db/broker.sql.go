@@ -7,14 +7,13 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
 )
 
 const brokerAccess = `-- name: BrokerAccess :one
-SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CASE
+SELECT r.id AS run_id, d.id, d.code, d.name, d.description, d.endpoint, d.delivery, d.broker, d.environment, d.credentials, d.secret_id, d.created_at, d.updated_at, k.nonce, k.ciphertext, CASE
     WHEN h.id IS NOT NULL THEN h.name
     WHEN r.execution_started_at IS NOT NULL THEN 'agent'
     ELSE 'preparation' END::text AS phase,
@@ -22,11 +21,11 @@ SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CA
     WHEN s.sandbox_state <> 'ready' THEN NULL
     WHEN h.id IS NOT NULL THEN
       CASE WHEN h.deadline_at > now() AND h.stop_reason IS NULL AND (r.cancel_requested_at IS NULL OR h.name = 'after_run')
-        AND (EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = COALESCE(d.code, $1::text))
-          OR (h.name IN ('before_run','after_run') AND EXISTS (SELECT FROM run_services WHERE run_id = r.id AND service_code = COALESCE(d.code, $1::text))))
+        AND (EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = d.code)
+          OR (h.name IN ('before_run','after_run') AND EXISTS (SELECT FROM run_services WHERE run_id = r.id AND service_code = d.code)))
       THEN h.deadline_at END
     WHEN r.status IN ('starting','running') AND r.cancel_requested_at IS NULL AND r.agent_status IS NULL
-      AND EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = COALESCE(d.code, $1::text))
+      AND EXISTS (SELECT FROM session_services WHERE session_id = s.id AND service_code = d.code)
     THEN CASE WHEN r.execution_started_at IS NOT NULL THEN CASE WHEN r.deadline_at > now() THEN r.deadline_at END
       WHEN r.status = 'starting' THEN (
         SELECT o.attempted_at + interval '5 minutes' FROM operations o
@@ -37,38 +36,44 @@ SELECT r.id AS run_id, to_jsonb(d)::jsonb AS settings, k.nonce, k.ciphertext, CA
   END, 'epoch'::timestamptz)::timestamptz AS access_until
 FROM sessions s JOIN runs r ON r.session_id = s.id
 LEFT JOIN hook_executions h ON h.run_id = r.id AND h.name = r.phase AND h.status = 'running'
-LEFT JOIN services d ON d.id = $2
-LEFT JOIN secrets k ON d.delivery = 'broker' AND k.id = d.secret_id
-WHERE (d.delivery = 'broker' OR (d.id IS NULL AND NOT EXISTS (
-    SELECT FROM services f WHERE f.code = $1::text
-  )))
-  AND s.id = $3 AND r.status IN ('accepted','starting','running','cancelling','finalizing')
+JOIN services d ON d.id = $1 AND d.delivery = 'broker'
+LEFT JOIN secrets k ON k.id = d.secret_id
+WHERE s.id = $2 AND r.status IN ('accepted','starting','running','cancelling','finalizing')
 `
 
 type BrokerAccessParams struct {
-	Code      string    `json:"code"`
 	ServiceID uuid.UUID `json:"service_id"`
 	SessionID uuid.UUID `json:"session_id"`
 }
 
 type BrokerAccessRow struct {
-	RunID       uuid.UUID       `json:"run_id"`
-	Settings    json.RawMessage `json:"settings"`
-	Nonce       []byte          `json:"nonce"`
-	Ciphertext  []byte          `json:"ciphertext"`
-	Phase       string          `json:"phase"`
-	AccessUntil time.Time       `json:"access_until"`
+	RunID       uuid.UUID `json:"run_id"`
+	Service     Service   `json:"service"`
+	Nonce       []byte    `json:"nonce"`
+	Ciphertext  []byte    `json:"ciphertext"`
+	Phase       string    `json:"phase"`
+	AccessUntil time.Time `json:"access_until"`
 }
 
 // One snapshot for settings, secrets, selection, phase and deadline. Hook phase names may outlive
 // the hook. Only a running hook can activate the extra run-level services.
-// A file token is usable only while no database service owns that code.
 func (q *Queries) BrokerAccess(ctx context.Context, arg BrokerAccessParams) (BrokerAccessRow, error) {
-	row := q.db.QueryRow(ctx, brokerAccess, arg.Code, arg.ServiceID, arg.SessionID)
+	row := q.db.QueryRow(ctx, brokerAccess, arg.ServiceID, arg.SessionID)
 	var i BrokerAccessRow
 	err := row.Scan(
 		&i.RunID,
-		&i.Settings,
+		&i.Service.ID,
+		&i.Service.Code,
+		&i.Service.Name,
+		&i.Service.Description,
+		&i.Service.Endpoint,
+		&i.Service.Delivery,
+		&i.Service.Broker,
+		&i.Service.Environment,
+		&i.Service.Credentials,
+		&i.Service.SecretID,
+		&i.Service.CreatedAt,
+		&i.Service.UpdatedAt,
 		&i.Nonce,
 		&i.Ciphertext,
 		&i.Phase,

@@ -6,13 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/orpheus-agents/orpheus/internal/config"
 )
 
 func TestServicesCatalog(t *testing.T) {
 	_, s := testServer(t)
-	s.Deployment.Services = map[string]config.Service{"toml": {}}
 	s.Settings.PublicAPIKeys = []string{"key"}
 	s.Settings.BrowserAuth.Mode = "anonymous"
 	handler, err := Handler(s, t.Context(), NewHTTPMetrics())

@@ -15,8 +15,7 @@ templates through the API or UI. No legacy profile configuration is needed.
 
 1. Back up the database. Preserve the complete old TOML in a separate file.
    Every profile must have a model. Keep configured credential stores unchanged.
-   Prepare the runtime TOML by removing `[profiles.*]`; retain credential stores
-   and services.
+   Keep only `credential_stores` in the runtime TOML.
 2. Stop admission, wait for active runs to finish, then stop **both** old API and
    worker. Ensure no old replicas can restart. Do not run mixed versions against
    the database during or after import.
@@ -25,8 +24,10 @@ templates through the API or UI. No legacy profile configuration is needed.
    API-key environment variable referenced by current profiles or still-needed
    old sessions. Mount the old file only in the migration process. The import
    does not access S3, download auth files or move objects.
-4. Check migration success, then start new API and worker with the reduced runtime
-   TOML. Check the accounts, profiles, observations and session continuation.
+4. After migration, start the new API with the reduced runtime TOML. Follow
+   the [service upgrade guide](services.md#upgrading) to configure any required
+   services before starting workers. Check the accounts, profiles, observations
+   and session continuation.
 5. Remove the temporary import file, mount, environment variables and rollout
    coordination from subsequent deployments. Later `migrate up` runs skip the
    applied import without opening the old file or looking for legacy keys.

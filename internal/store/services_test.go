@@ -4,27 +4,28 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
 func TestServiceAdmissionSelectionsAndReplay(t *testing.T) {
 	s := fixture(t)
-	s.Deployment.Services = map[string]config.Service{
-		"a": {Name: "First", Description: "First service", Credentials: map[string]string{"a": "A", "shared": "SHARED"}},
-		"b": {Name: "Second", Description: "Second service", Credentials: map[string]string{"b": "B", "shared": "SHARED"}},
-	}
-	for code, v := range s.Deployment.Services {
-		if s.Deployment.FileSources == nil {
-			s.Deployment.FileSources = map[string]map[string]string{}
+	s.Settings.HarnessEnvAllowlist = []string{"SHARED"}
+	var want []session.ServiceRef
+	for _, code := range []string{"a", "b"} {
+		body := fmt.Sprintf(`{"code":%q,"name":"Test","description":"Test service","delivery":"direct","endpoint":"https://example.test","environment":{"HOST":{"from":"endpoint"}},"credentials":{"key":"SHARED"},"secrets":{"key":"private"}}`, code)
+		service, err := s.SaveService(t.Context(), nil, []byte(body))
+		if err != nil {
+			t.Fatal(err)
 		}
-		s.Deployment.FileSources[code] = v.Credentials
+		want = append(want, session.ServiceRef{Code: code, ID: &service.ID})
 	}
 	req := request()
 	req.Create.Configuration.Sandbox.Services = []string{"b", "a"}
@@ -62,19 +63,24 @@ func TestServiceAdmissionSelectionsAndReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(r.Configuration.Sandbox.Services, []session.ServiceRef{{Code: "a"}, {Code: "b"}}) || !slices.Equal(r.Configuration.Sandbox.EnvFrom, []string{"SHARED"}) {
+		if !reflect.DeepEqual(r.Configuration.Sandbox.Services, want) || !slices.Equal(r.Configuration.Sandbox.EnvFrom, []string{"SHARED"}) {
 			t.Fatal(r.Configuration)
 		}
 		run, err := s.Run(t.Context(), accepted.SessionID, accepted.RunID)
-		if err != nil || !slices.Equal(run.Services, []session.ServiceRef{{Code: "a"}, {Code: "b"}}) || len(run.EnvFrom) != 0 {
+		if err != nil || !reflect.DeepEqual(run.Services, want) || len(run.EnvFrom) != 0 {
 			t.Fatal(run, err)
 		}
 	}
 	get()
 	req.Create.Services = []string{"a", "b"}
 	req.Create.Configuration.Sandbox.Services = []string{"a", "b"}
-	s.Deployment.Services["a"] = config.Service{Name: "Changed", Credentials: map[string]string{"new": "NEW"}}
-	delete(s.Deployment.Services, "b")
+	if _, err := s.SaveService(t.Context(), want[0].ID, []byte(`{"name":"Changed"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteService(t.Context(), *want[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	want[1].ID = nil
 	// Simulate a fresh process with a different catalog and the same storage.
 	restarted := *s
 	again, err := restarted.Accept(t.Context(), req)
@@ -119,7 +125,9 @@ func TestServiceAdmissionSelectionsAndReplay(t *testing.T) {
 	if err != nil || len(nextRun.Services) != 1 || nextRun.Services[0].Code != "a" || len(nextRun.EnvFrom) != 0 {
 		t.Fatal(nextRun, err)
 	}
-	clear(s.Deployment.Services)
+	if err := s.DeleteService(t.Context(), *want[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := s.Accept(t.Context(), nextReq); err != nil || got != next {
 		t.Fatal(got, err)
 	}

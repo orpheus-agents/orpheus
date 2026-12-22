@@ -2,8 +2,8 @@
 
 LLM accounts, model profiles and sandbox templates are PostgreSQL catalogs.
 Create them through Orpheus Web or the API; changes take effect without restarting
-API or worker. Empty catalogs are valid for a new installation. TOML contains
-infrastructure settings such as `credential_stores` and services.
+API or worker. Empty catalogs are valid for a new installation. The runtime TOML
+contains only `credential_stores`. Manage [services](services.md) in Web or the API.
 
 ## LLM accounts
 
@@ -133,7 +133,7 @@ sandboxes. Description changes do not affect execution either.
 When upgrading from a TOML catalog, register the required names before switching
 versions. Remove the obsolete `[templates]` section from the new configuration;
 the strict TOML parser rejects it. Coordinate the new binary and configuration
-for both API and worker. Infrastructure TOML sections remain in use.
+for both API and worker. Keep the credential store settings in TOML.
 
 | Request | Result |
 | --- | --- |
