@@ -64,11 +64,19 @@ The worker resolves each code again when preparing a process.
 The API and worker accept only `credential_stores` in the runtime TOML.
 The broker no longer reads a configuration file.
 
-If you still have `[services.*]` entries, create the missing services in Web or
-through the API. Keep the codes used by workflows, hooks and Space tasks.
+For broker delivery, configure the same `BROKER_ENCRYPTION_KEY` on the API
+and broker before saving services. Keep the existing key if present. If
+neither process has one, follow [broker setup](service-broker.md#setup).
+
+If your current API supports service settings, create missing services in
+Web or through the API before upgrading. For older databases, follow the
+[migration sequence below](#databases-before-migration-43). There is no
+automatic import.
+
+Keep the codes used by workflows, hooks, Space tasks and queued runs.
 Preserve each client variable name, including any former `as` override.
-Enter the credential values from the previous environment. Remove the service
-sections before starting the new API and worker. There is no automatic import.
+Enter the credential values from the previous environment. Remove
+`[services.*]` sections before starting the new API and worker.
 
 Check explicit `env_from` references separately. Each name must be in
 `HARNESS_ENV_ALLOWLIST` and present on the worker. Service credentials grant
@@ -83,10 +91,16 @@ Recreating the same code does not restore them or relink historical selections.
 Plan downtime for the schema change. Migration 43 breaks both reads and
 writes by older versions. Migration 44 moves selections and converts events.
 
-1. Stop the old API, worker and broker. Back up the database.
+1. Pause incoming work. Stop the old API, worker and broker. Back up the
+   database and preserve a separate copy of the old configuration.
 2. Run `migrate up` through migration 45. If a step fails, keep processes
    stopped, correct the cause and repeat `migrate up`.
-3. Start the updated processes and clients after all migrations succeed.
+3. Start only the updated API with the credential store TOML and the keys
+   described above. Keep admission closed to clients.
+4. Create the required services through the API. Migration 44 preserves
+   selection codes but leaves the catalog empty. Verify the codes with
+   `GET /api/v1/services` before workers pick up queued runs.
+5. Start the broker if used, then the workers. Resume incoming work.
 
 To downgrade, stop all three processes. With an empty catalog, run
 `migrate down` once per version through 42 until version 41 is current.
