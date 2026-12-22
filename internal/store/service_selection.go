@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"sync"
 
@@ -15,64 +14,23 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
-// Include all file services granting an implicit env_from permission. Shadowed
-// sources stop granting it even when the caller did not select the service.
-func requested(p config.Deployment, base, extra config.EnvironmentInput) []string {
-	codes := slices.Concat(base.Services, extra.Services)
-	if len(base.EnvFrom)+len(extra.EnvFrom) > 0 {
-		for code, sources := range p.FileSources {
-			if p.Services[code].Broker != nil {
-				continue
-			}
-			for _, name := range sources {
-				if slices.Contains(base.EnvFrom, name) || slices.Contains(extra.EnvFrom, name) {
-					codes = append(codes, code)
-					break
-				}
-			}
-		}
-	}
-	return codes
-}
-
-// Build a request-local deployment. Never merge credentials across sources.
-func effective(p config.Deployment, rows []db.Service) (config.Deployment, error) {
-	p.Services = maps.Clone(p.Services)
-	p.FileSources = maps.Clone(p.FileSources)
-	if p.Services == nil {
-		p.Services = make(map[string]config.Service)
-	}
-	for _, row := range rows {
-		v, err := ServiceSettings(row)
-		if err != nil {
-			return config.Deployment{}, err
-		}
-		p.Services[row.Code] = v
-		delete(p.FileSources, row.Code)
-	}
-	return p, nil
-}
-
-func (s *Store) admissionServices(ctx context.Context, tx pgx.Tx, a Admission) (config.Deployment, map[string]uuid.UUID, error) {
-	var base config.EnvironmentInput
+func admissionServices(ctx context.Context, tx pgx.Tx, a Admission) (config.ServiceIDs, error) {
+	codes := a.Services
 	if a.Create != nil {
-		in := a.Create.Configuration.Sandbox
-		base.Services, base.EnvFrom = in.Services, in.EnvFrom
+		codes = slices.Concat(a.Create.Configuration.Sandbox.Services, codes)
 	}
-	codes := requested(s.Deployment, base, config.EnvironmentInput{Services: a.Services, EnvFrom: a.EnvFrom})
 	if len(codes) == 0 {
-		return s.Deployment, nil, nil
+		return nil, nil
 	}
 	rows, err := db.New(tx).SelectServices(ctx, codes)
 	if err != nil {
-		return config.Deployment{}, nil, err
+		return nil, err
 	}
-	ids := make(map[string]uuid.UUID, len(rows))
+	ids := make(config.ServiceIDs, len(rows))
 	for _, r := range rows {
 		ids[r.Code] = r.ID
 	}
-	p, err := effective(s.Deployment, rows)
-	return p, ids, err
+	return ids, nil
 }
 
 func selectedIDs(codes []string, ids map[string]uuid.UUID) []uuid.UUID {
@@ -133,35 +91,29 @@ func (s *Store) processEnvironment(ctx context.Context, q *db.Queries, runID uui
 			extra.Services = append(extra.Services, r.ServiceCode)
 		}
 	}
-	codes := requested(s.Deployment, base, extra)
-	p := s.Deployment
+	codes := slices.Concat(base.Services, extra.Services)
+	var services map[string]config.EnvironmentService
 	if len(codes) > 0 {
 		rows, err := q.EnvironmentServices(ctx, codes)
 		if err != nil {
 			return nil, err
 		}
-		definitions := make([]db.Service, 0, len(rows))
-		load := make(map[string]func() (map[string]string, error))
+		services = make(map[string]config.EnvironmentService, len(rows))
 		for _, r := range rows {
-			definitions = append(definitions, r.Service)
-			if r.Service.Delivery == "direct" {
-				load[r.Service.Code] = sync.OnceValues(func() (map[string]string, error) {
+			settings, err := ServiceSettings(r.Service)
+			if err != nil {
+				return nil, ErrEnvironmentUnavailable
+			}
+			service := config.EnvironmentService{Service: settings}
+			if settings.Delivery == "direct" {
+				service.DirectValues = sync.OnceValues(func() (map[string]string, error) {
 					return s.Cipher.DecryptService(r.Service.ID, &secret.Value{Nonce: r.Nonce, Ciphertext: r.Ciphertext})
 				})
 			}
-		}
-		p, err = effective(p, definitions)
-		if err != nil {
-			return nil, ErrEnvironmentUnavailable
-		}
-		p.DirectValues = func(code string) (map[string]string, error) {
-			if f := load[code]; f != nil {
-				return f()
-			}
-			return nil, ErrEnvironmentUnavailable
+			services[settings.Code] = service
 		}
 	}
-	env, err := p.ResolveEnvironment(base, extra, s.Settings.HarnessEnvAllowlist)
+	env, err := s.Deployment.ResolveEnvironment(base, extra, services, s.Settings.HarnessEnvAllowlist)
 	if err != nil {
 		return nil, errors.Join(ErrEnvironmentUnavailable, err)
 	}

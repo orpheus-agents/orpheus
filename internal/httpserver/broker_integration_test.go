@@ -26,8 +26,11 @@ func TestBrokerRequestHistory(t *testing.T) {
 	if p := get(""); p.Items == nil || len(p.Items) != 0 || p.NextCursor != nil {
 		t.Fatal(p)
 	}
-	id, gone := uuid.New(), uuid.New()
-	s.Deployment.ServiceCodeByID = map[uuid.UUID]string{id: "current"}
+	current, err := s.SaveService(t.Context(), nil, []byte(`{"code":"current","name":"Test","description":"Test service","delivery":"direct","endpoint":"https://example.test","environment":{"HOST":{"from":"endpoint"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, gone := current.ID, uuid.New()
 	for _, v := range []struct {
 		id      uuid.UUID
 		status  int16
@@ -124,9 +127,13 @@ func TestBrokerAccess(t *testing.T) {
 		}
 	}
 	run := func(set string) { t.Helper(); exec("UPDATE runs SET "+set+" WHERE id=$1", a.RunID) }
+	ids := map[string]uuid.UUID{"base": uuid.New(), "extra": uuid.New()}
+	for code, id := range ids {
+		exec(`INSERT INTO services(id,code,name,description,endpoint,delivery,broker,environment,credentials) VALUES ($1,$2,'test','test','https://example.test','broker','{"auth":"bearer"}','{"URL":{"from":"endpoint"}}','{}')`, id, code)
+	}
 	check := func(code string, allowed bool, phase string) time.Time {
 		t.Helper()
-		got, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, Code: code})
+		got, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, ServiceID: ids[code]})
 		if err != nil || got.RunID != a.RunID || time.Now().Before(got.AccessUntil) != allowed || got.Phase != phase {
 			t.Fatalf("%s: got %+v %v", code, got, err)
 		}
@@ -172,7 +179,7 @@ func TestBrokerAccess(t *testing.T) {
 	exec("UPDATE sessions SET sandbox_state='paused' WHERE id=$1", a.SessionID)
 	check("base", false, "after_run")
 	run("status='cancelled'")
-	if _, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, Code: "base"}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := db.New(s.Pool).BrokerAccess(ctx, db.BrokerAccessParams{SessionID: a.SessionID, ServiceID: ids["base"]}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal(err)
 	}
 }

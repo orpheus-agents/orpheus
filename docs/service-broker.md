@@ -11,11 +11,11 @@ one service. The broker supplies the upstream credential when forwarding.
    Store this key outside the checkout and the shared Compose environment.
    In Kubernetes, require the same Secret on API and broker pods. Keep it
    off workers. Readiness covers the process, so check forwarding to a
-   database service separately. Without this key, database-backed service
-   credentials are unavailable (503) while file services continue to work.
+   service separately. Without this key, requests that need stored
+   credentials return 503.
    Direct-only installations need no extra process.
-2. Run `orpheus migrate up`. Share the same database and TOML between the
-   API, worker and `orpheus broker`.
+2. Run `orpheus migrate up`. Connect the API, worker and `orpheus broker`
+   to the same database. Only the API and worker need the credential store TOML.
 3. Generate a separate signing key per installation with
    `openssl rand -base64 32 | tr '+/' '-_'`. Keep the padding. Provide
    `BROKER_SIGNING_KEY` only to the worker and broker. Changing this key
@@ -37,25 +37,26 @@ one service. The broker supplies the upstream credential when forwarding.
    Both listeners accept the same host and port settings as `serve`.
    They close idle connections after 90 seconds. Configure your proxy to retire
    idle upstream connections sooner, for example after 60 seconds.
-5. Save upstream credentials in [service settings](services.md). For
-   file definitions only, provide upstream credentials to the broker as
-   environment variables as in the example below. Keep their source names out
-   of direct services, `HARNESS_ENV_ALLOWLIST` and manual `env_from`. A missing
-   credential causes 503 for requests to that service.
+5. Save upstream credentials in [service settings](services.md). Keep them out
+   of the worker and broker environments.
 6. In Kubernetes, allow at least ten seconds after the `preStop` hook for
    [shutdown](#http-boundary). For a three-second hook, use a Pod
    `terminationGracePeriodSeconds` of at least 13.
 
-```toml
-[services.helpdesk]
-id = "197eeb73-6ceb-42f3-aea9-9b99b0dbbac2"
-name = "Helpdesk"
-description = "Read tickets and publish replies."
-delivery = "broker"
-broker = { auth = "header", header = "X-API-Key" }
-endpoint = "https://helpdesk.example.com/api"
-credentials.token = { env = "HELPDESK_TOKEN" }
-environment.HELPDESK_URL = { from = "endpoint" }
+For example, send this body to `POST /api/v1/services`.
+
+```json
+{
+  "code": "helpdesk",
+  "name": "Helpdesk",
+  "description": "Read tickets and publish replies.",
+  "delivery": "broker",
+  "broker": {"auth": "header", "header": "X-API-Key"},
+  "endpoint": "https://helpdesk.example.com/api",
+  "credentials": {"token": "HELPDESK_TOKEN"},
+  "secrets": {"token": "example-only"},
+  "environment": {"HELPDESK_URL": {"from": "endpoint"}}
+}
 ```
 
 Here the client sends the token in `X-API-Key` to
@@ -64,8 +65,8 @@ authentication. The client can access every path on the upstream host.
 The broker never follows redirects. See [the HTTP boundary](#http-boundary)
 before enabling automatic redirects in a client.
 
-For `broker = { auth = "bearer" }`, use one credential and send
-`Authorization: Bearer <token>`. For `broker = { auth = "basic" }`, define
+For `"broker": {"auth": "bearer"}`, use one credential and send
+`Authorization: Bearer <token>`. For `"broker": {"auth": "basic"}`, define
 `credentials.username` and `credentials.password`. The client receives
 `broker` and the token respectively. Each service needs an environment
 reference to `endpoint` or `endpoint.host`.

@@ -20,7 +20,7 @@ WHERE id=$1 RETURNING *;
 DELETE FROM services WHERE id=$1;
 
 -- name: SelectServices :many
-SELECT * FROM services WHERE code = ANY($1::text[]) ORDER BY code FOR KEY SHARE;
+SELECT code, id FROM services WHERE code = ANY($1::text[]) ORDER BY code FOR KEY SHARE;
 
 -- name: EnvironmentServices :many
 SELECT sqlc.embed(s), k.nonce, k.ciphertext
@@ -38,10 +38,10 @@ SELECT * FROM run_services WHERE run_id=ANY($1::uuid[]) ORDER BY run_id, service
 
 -- name: AddSessionServices :exec
 INSERT INTO session_services(session_id,service_code,service_id)
-SELECT $1, code, NULLIF(id, '00000000-0000-0000-0000-000000000000'::uuid)
+SELECT $1, code, id
 FROM (SELECT unnest(sqlc.arg(codes)::text[]) AS code, unnest(sqlc.arg(ids)::uuid[]) AS id) AS a;
 
 -- name: AddRunServices :exec
 INSERT INTO run_services(run_id,service_code,service_id)
-SELECT $1, code, NULLIF(id, '00000000-0000-0000-0000-000000000000'::uuid)
+SELECT $1, code, id
 FROM (SELECT unnest(sqlc.arg(codes)::text[]) AS code, unnest(sqlc.arg(ids)::uuid[]) AS id) AS a;

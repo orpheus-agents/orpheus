@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/internal/broker"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
-	"github.com/orpheus-agents/orpheus/internal/config"
+	"github.com/orpheus-agents/orpheus/internal/secret"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
@@ -30,9 +29,6 @@ func TestBrokerKeepAliveOutlastsProxy(t *testing.T) {
 
 func TestBrokerCommand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "orpheus.toml")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("ORPHEUS_CONFIG_FILE", path)
 	t.Setenv("DATABASE_URL", "postgres://localhost/broker")
 	t.Setenv("ENV_ENCRYPTION_KEY", "")
@@ -49,11 +45,12 @@ func TestBrokerCommand(t *testing.T) {
 }
 
 type shutdownHistory struct {
+	access db.BrokerAccessRow
 	result chan db.RecordBrokerRequestParams
 }
 
-func (shutdownHistory) BrokerAccess(context.Context, db.BrokerAccessParams) (db.BrokerAccessRow, error) {
-	return db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute)}, nil
+func (s shutdownHistory) BrokerAccess(context.Context, db.BrokerAccessParams) (db.BrokerAccessRow, error) {
+	return s.access, nil
 }
 func (s shutdownHistory) RecordBrokerRequest(ctx context.Context, row db.RecordBrokerRequestParams) (int64, error) {
 	if ctx.Err() != nil {
@@ -71,16 +68,23 @@ func TestBrokerDrainsHistory(t *testing.T) {
 	}))
 	defer upstream.Close()
 	history := shutdownHistory{result: make(chan db.RecordBrokerRequestParams, 1)}
-	t.Setenv("UPSTREAM_TOKEN", "permanent")
+
 	key, err := token.ParseKey(base64.URLEncoding.EncodeToString(make([]byte, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := uuid.New()
-	deployment := config.Deployment{FileSources: map[string]map[string]string{"demo": {"key": "UPSTREAM_TOKEN"}}, ServiceCodeByID: map[uuid.UUID]string{id: "demo"}, Services: map[string]config.Service{
-		"demo": {ID: id, Endpoint: upstream.URL, Delivery: "broker", Broker: &config.BrokerConfig{Auth: "bearer"}, Credentials: map[string]string{"key": "UPSTREAM_TOKEN"}},
-	}}
-	handler := broker.New(deployment, key, history, nil)
+	cipher, err := secret.New(base64.URLEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := cipher.EncryptService(id, map[string]string{"key": "permanent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history.access = db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute), Nonce: v.Nonce, Ciphertext: v.Ciphertext,
+		Service: db.Service{ID: id, Code: "demo", Name: "Demo", Description: "Demo service", Endpoint: upstream.URL, Delivery: "broker", Broker: []byte(`{"auth":"bearer"}`), Environment: []byte(`{"URL":{"from":"endpoint"}}`), Credentials: []byte(`{"key":"UPSTREAM_TOKEN"}`)}}
+	handler := broker.New(key, history, cipher)
 	server := brokerServer("127.0.0.1:0", handler, 20*time.Millisecond)
 	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", server.Addr)
 	if err != nil {

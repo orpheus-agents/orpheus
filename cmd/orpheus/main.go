@@ -143,7 +143,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer pool.Close()
 	if args[0] == "broker" {
-		return runBroker(ctx, settings, pool, net.JoinHostPort(*host, *port), net.JoinHostPort(systemHost, systemPort))
+		return runBroker(ctx, pool, net.JoinHostPort(*host, *port), net.JoinHostPort(systemHost, systemPort))
 	}
 	profiles, cipher, err := settings.Runtime(args[0] == "serve")
 	if err != nil {

@@ -20,7 +20,7 @@ import (
 
 func TestServiceRequests(t *testing.T) {
 	server, s := testServer(t)
-	s.Deployment.Services = map[string]config.Service{"gitlab": {Name: "GitLab", Description: "Repositories", Credentials: map[string]string{"gitlab_token": "GITLAB_TOKEN"}}}
+	externalRequest(t, server, "POST", "/api/v1/services", `{"code":"gitlab","name":"GitLab","description":"Repositories","delivery":"direct","endpoint":"https://gitlab.example","environment":{"GITLAB_HOST":{"from":"endpoint.host"}},"credentials":{"key":"GITLAB_TOKEN"},"secrets":{"key":"test-token"}}`, "", 201)
 	for _, tc := range []struct {
 		body string
 		path []any
@@ -97,16 +97,14 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 		}
 		return raw
 	}
-	s.Deployment.Services = map[string]config.Service{"example": {Credentials: map[string]string{"key": "TOKEN"}}}
-	s.Deployment.FileSources = map[string]map[string]string{"example": {"key": "FILE_TOKEN"}}
-	t.Setenv("FILE_TOKEN", "file-value")
+	t.Setenv("PASSWORD", "worker-value")
 	assertCatalogJSON(t, call("GET", path, "", 200), `{"items":[]}`)
 	raw := strings.Replace(validBody, `"sandbox":{`, `"sandbox":{"services":["example"],`, 1)
 	raw = strings.Replace(raw, `"messages":`, `"services":["example"],"messages":`, 1)
 	admit := func() session.Acceptance {
 		return decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", raw, uuid.NewString(), 202))
 	}
-	old := admit()
+	externalRequest(t, server, "POST", "/api/v1/sessions", raw, uuid.NewString(), 422)
 	get := func(a session.Acceptance, id *uuid.UUID) {
 		t.Helper()
 		sess, err := s.Session(ctx, a.SessionID)
@@ -119,7 +117,6 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 			t.Fatal("service references", err)
 		}
 	}
-	get(old, nil)
 	assertServiceProblem(t, call("POST", path, strings.Replace(body, "PASSWORD", "HOST", 1), 422), "validation_error", []any{"body", "credentials", "password"})
 	created := decodeHTTP[api.ServiceDetails](t, call("POST", path, body, 201))
 	url := path + "/" + created.ID.String()
@@ -129,7 +126,6 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 	call("PATCH", url, `{"credentials":{"username":"USER_NAME","password":"USER_NAME"}}`, 422)
 	current := admit()
 	get(current, &created.ID)
-	get(old, nil)
 	for _, patch := range []string{`{}`, `{"code":"example"}`, `{"secrets":{}}`, `{"secrets":{"password":null}}`, `{"credentials":{"new":"NEW"}}`, `{"credentials":{"key":"BROKER_ENCRYPTION_KEY"}}`, `{"environment":{"HOME":"secret"}}`, `{"endpoint":"https://name:password@test.invalid"}`, `{"broker":{"auth":"basic"}}`} {
 		call("PATCH", url, patch, 422)
 	}
@@ -144,8 +140,8 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 	if e := env(); e["PASSWORD"] != "test-pass" || e["HOST"] != "new.example" || e["REGION"] != "eu" {
 		t.Fatal("wrong direct settings")
 	}
-	if _, err := s.ResolveEnvironment(ctx, uuid.Nil, config.EnvironmentInput{SessionID: current.SessionID, EnvFrom: []string{"FILE_TOKEN"}}, config.EnvironmentInput{}); err == nil {
-		t.Fatal("shadowed file permission")
+	if _, err := s.ResolveEnvironment(ctx, uuid.Nil, config.EnvironmentInput{SessionID: current.SessionID, EnvFrom: []string{"PASSWORD"}}, config.EnvironmentInput{}); err == nil {
+		t.Fatal("credential assignment granted implicit env_from")
 	}
 	call("PATCH", url, `{"secrets":{"password":"updated-value"}}`, 200)
 	const basic = `{"delivery":"broker","broker":{"auth":"basic"}}`
@@ -163,14 +159,17 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 	call("DELETE", url, "", 204)
 	call("DELETE", url, "", 404)
 	get(current, nil)
-	if env()["TOKEN"] != "file-value" {
-		t.Fatal("file fallback missing")
+	if _, err := s.ResolveEnvironment(ctx, current.RunID, config.EnvironmentInput{SessionID: current.SessionID}, config.EnvironmentInput{}); err == nil {
+		t.Fatal("deleted service resolved")
 	}
 	other := decodeHTTP[api.ServiceDetails](t, call("POST", path, body, 201))
 	if other.ID == created.ID {
 		t.Fatal("reused ID")
 	}
 	get(current, nil)
+	if env()["PASSWORD"] != "test-pass" {
+		t.Fatal("did not resolve recreated service by code")
+	}
 	call("DELETE", path+"/"+other.ID.String(), "", 204)
 	var orphans int
 	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM secrets k WHERE NOT EXISTS (SELECT FROM llm_accounts WHERE api_key_secret_id=k.id)").Scan(&orphans); err != nil || orphans != 0 {

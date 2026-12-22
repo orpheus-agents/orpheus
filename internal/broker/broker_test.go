@@ -22,19 +22,36 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
-	"github.com/orpheus-agents/orpheus/internal/config"
+	"github.com/orpheus-agents/orpheus/internal/diagnostic"
+	"github.com/orpheus-agents/orpheus/internal/secret"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
 type accessStore struct {
-	row     db.BrokerAccessRow
-	err     error
-	history chan db.RecordBrokerRequestParams
-	hold    <-chan struct{}
+	row      db.BrokerAccessRow
+	services map[uuid.UUID]db.BrokerAccessRow
+	cipher   *secret.Cipher
+	err      error
+	history  chan db.RecordBrokerRequestParams
+	hold     <-chan struct{}
 }
 
-func (s *accessStore) BrokerAccess(context.Context, db.BrokerAccessParams) (db.BrokerAccessRow, error) {
-	return s.row, s.err
+func (s *accessStore) BrokerAccess(_ context.Context, args db.BrokerAccessParams) (db.BrokerAccessRow, error) {
+	row, ok := s.services[args.ServiceID]
+	if !ok {
+		return db.BrokerAccessRow{}, pgx.ErrNoRows
+	}
+	row.RunID, row.Phase, row.AccessUntil = s.row.RunID, s.row.Phase, s.row.AccessUntil
+	return row, s.err
+}
+
+func (s *accessStore) setSecret(t *testing.T, service db.Service, values map[string]string) {
+	t.Helper()
+	v, err := s.cipher.EncryptService(service.ID, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.services[service.ID] = db.BrokerAccessRow{Service: service, Nonce: v.Nonce, Ciphertext: v.Ciphertext}
 }
 func (s *accessStore) RecordBrokerRequest(_ context.Context, v db.RecordBrokerRequestParams) (int64, error) {
 	if s.hold != nil {
@@ -46,36 +63,34 @@ func (s *accessStore) RecordBrokerRequest(_ context.Context, v db.RecordBrokerRe
 
 func fixture(t *testing.T, endpoint string) (*Handler, *accessStore, map[string]string) {
 	t.Helper()
-	t.Setenv("FIRST", "first-secret")
-	t.Setenv("SECOND", "second-secret")
-	t.Setenv("USER_NAME", "real-name")
-	t.Setenv("PASSWORD", "real-pass")
 	key, err := token.ParseKey(base64.URLEncoding.EncodeToString(make([]byte, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sid := uuid.New()
-	p := config.Deployment{FileSources: map[string]map[string]string{}, Services: map[string]config.Service{}, ServiceCodeByID: map[uuid.UUID]string{}}
+	cipher, err := secret.New(base64.URLEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &accessStore{row: db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute)}, history: make(chan db.RecordBrokerRequestParams, 10), services: map[uuid.UUID]db.BrokerAccessRow{}, cipher: cipher}
 	tokens := map[string]string{}
 	for _, auth := range []string{"header", "bearer", "basic"} {
-		id := uuid.New()
-		b := &config.BrokerConfig{Auth: auth}
-		creds := map[string]string{"key": "FIRST"}
+		service := db.Service{ID: uuid.New(), Code: auth, Name: auth, Description: "Test service", Endpoint: endpoint + "/v1", Delivery: "broker", Environment: []byte(`{"URL":{"from":"endpoint"}}`), Credentials: []byte(`{"key":"TOKEN"}`)}
 		switch auth {
 		case "basic":
-			creds = map[string]string{"username": "USER_NAME", "password": "PASSWORD"}
+			service.Broker = []byte(`{"auth":"basic"}`)
+			service.Credentials = []byte(`{"username":"USER_NAME","password":"PASSWORD"}`)
+			q.setSecret(t, service, map[string]string{"username": "real-name", "password": "real-pass"})
 		case "header":
-			b.Header = new("X-Test-Key")
+			service.Broker = []byte(`{"auth":"header","header":"X-Test-Key"}`)
+			q.setSecret(t, service, map[string]string{"key": "first-secret"})
 		case "bearer":
-			creds["key"] = "SECOND"
+			service.Broker = []byte(`{"auth":"bearer"}`)
+			q.setSecret(t, service, map[string]string{"key": "second-secret"})
 		}
-		p.FileSources[auth] = creds
-		p.Services[auth] = config.Service{ID: id, Endpoint: endpoint + "/v1", Delivery: "broker", Broker: b, Credentials: creds}
-		p.ServiceCodeByID[id] = auth
-		tokens[auth] = key.Sign(sid, id)
+		tokens[auth] = key.Sign(sid, service.ID)
 	}
-	q := &accessStore{row: db.BrokerAccessRow{RunID: uuid.New(), Phase: "agent", AccessUntil: time.Now().Add(time.Minute)}, history: make(chan db.RecordBrokerRequestParams, 10)}
-	h := New(p, key, q, nil)
+	h := New(key, q, cipher)
 	t.Cleanup(h.transport.CloseIdleConnections)
 	t.Cleanup(h.Wait)
 	return h, q, tokens
@@ -189,7 +204,7 @@ func TestProxy(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 		item := <-q.history
-		if item.Outcome != "upstream" || *item.HttpStatus != 307 || item.RunID != q.row.RunID || item.ServiceID != h.deployment.Services[auth].ID || item.RequestTarget == nil || *item.RequestTarget != "/v1/items%2F123?limit=1&api_key=[REDACTED]&limit=2&flag&empty=" {
+		if item.Outcome != "upstream" || *item.HttpStatus != 307 || item.RunID != q.row.RunID || q.services[item.ServiceID].Service.Code != auth || item.RequestTarget == nil || *item.RequestTarget != "/v1/items%2F123?limit=1&api_key=[REDACTED]&limit=2&flag&empty=" {
 			t.Fatalf("bad history: %+v", item)
 		}
 	}
@@ -246,7 +261,8 @@ func TestDenied(t *testing.T) {
 	check(403, valid, func(r *http.Request) { r.URL.Scheme = "https"; r.URL.Host = "invalid.example" })
 	check(403, valid, func(r *http.Request) { r.Header.Set("Upgrade", "websocket") })
 	check(403, valid, func(r *http.Request) { r.Method = http.MethodConnect })
-	t.Setenv("FIRST", "")
+	_, id, _ := h.key.Verify(valid)
+	q.setSecret(t, q.services[id].Service, map[string]string{"key": ""})
 	check(503, valid, nil)
 	q.row.AccessUntil = time.Now()
 	check(403, valid, nil)
@@ -257,7 +273,9 @@ func TestDenied(t *testing.T) {
 }
 
 func TestRedaction(t *testing.T) {
-	h, _, tokens := fixture(t, "http://internal")
+	_, _, tokens := fixture(t, "http://internal")
+	redactor := new(diagnostic.Redactor)
+	redactor.Add("first-secret", "real-pass")
 	for raw, want := range map[string]string{
 		"/a%2fb?key%252f=val%252a":                 "/a%2fb?key%252f=val%252a",
 		"/real%2dpass":                             "",
@@ -271,7 +289,7 @@ func TestRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := target(u, h.redactor())
+		v := target(u, redactor)
 		if want == "" && v != nil || want != "" && (v == nil || *v != want) {
 			t.Fatalf("wrong redaction, expected %q", want)
 		}
@@ -337,12 +355,12 @@ func TestIndependentServicesAndKeyRotation(t *testing.T) {
 			t.Fatal(w.Code, entry)
 		}
 	}
-	t.Setenv("FIRST", "")
+	_, id, _ := h.key.Verify(tokens["header"])
+	service := q.services[id].Service
+	q.setSecret(t, service, map[string]string{"key": ""})
 	call("header", 503, "unavailable")
 	call("bearer", 404, "upstream")
-	t.Setenv("FIRST", "rotated-secret")
-	h = New(h.deployment, h.key, q, nil)
-	defer h.transport.CloseIdleConnections()
+	q.setSecret(t, service, map[string]string{"key": "rotated-secret"})
 	call("header", 503, "upstream")
 	upstream.Close()
 	call("header", 502, "transport_error")
@@ -619,12 +637,11 @@ func TestHeaderScope(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer upstream.Close()
-	h, _, tokens := fixture(t, upstream.URL)
-	service := h.deployment.Services["header"]
-	service.Broker.Header = new("Accept")
-	scoped := New(h.deployment, h.key, h.queries, nil)
-	defer scoped.Wait()
-	defer scoped.transport.CloseIdleConnections()
+	scoped, q, tokens := fixture(t, upstream.URL)
+	_, id, _ := scoped.key.Verify(tokens["header"])
+	row := q.services[id]
+	row.Service.Broker = []byte(`{"auth":"header","header":"Accept"}`)
+	q.services[id] = row
 	for _, tc := range []struct {
 		values []string
 		want   int
@@ -651,8 +668,8 @@ func TestServiceIdentityChangeRevokesOldToken(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	defer upstream.Close()
 	h, q, tokens := fixture(t, upstream.URL)
-	service := h.deployment.Services["header"]
 	sid, oldID, ok := h.key.Verify(tokens["header"])
+	service := q.services[oldID].Service
 	if !ok || oldID != service.ID {
 		t.Fatal("bad fixture")
 	}
@@ -668,10 +685,9 @@ func TestServiceIdentityChangeRevokesOldToken(t *testing.T) {
 		}
 	}
 	check(tokens["header"], 204)
-	delete(h.deployment.ServiceCodeByID, oldID)
+	delete(q.services, oldID)
 	service.ID = uuid.New()
-	h.deployment.Services["header"] = service
-	h.deployment.ServiceCodeByID[service.ID] = "header"
+	q.setSecret(t, service, map[string]string{"key": "first-secret"})
 	check(tokens["header"], 403)
 	current := h.key.Sign(sid, service.ID)
 	check(current, 204)

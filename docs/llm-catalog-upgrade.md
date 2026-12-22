@@ -15,8 +15,8 @@ templates through the API or UI. No legacy profile configuration is needed.
 
 1. Back up the database. Preserve the complete old TOML in a separate file.
    Every profile must have a model. Keep configured credential stores unchanged.
-   Prepare the runtime TOML by removing `[profiles.*]`; retain credential stores
-   and services.
+   Keep only `credential_stores` in the runtime TOML. Create any required
+   [services](services.md#upgrading) in the database before resuming work.
 2. Stop admission, wait for active runs to finish, then stop **both** old API and
    worker. Ensure no old replicas can restart. Do not run mixed versions against
    the database during or after import.

@@ -13,7 +13,7 @@ import (
 func TestResolve(t *testing.T) {
 	p := llm.ProfileInput{Name: "default", Model: "model", Instructions: "default instructions", Codex: map[string]string{"effort": "medium"}}
 	in := session.ConfigurationInput{Agent: session.AgentInput{Profile: "default"}, Sandbox: session.SandboxInput{Template: "codex", Env: map[string]string{"TOKEN": "secret"}, EnvFrom: []string{"GITHUB_TOKEN"}}, Limits: session.Limits{RunTimeoutSeconds: 3600}}
-	first, err := Resolve(in, p, "codex", Deployment{}, []string{"GITHUB_TOKEN"}, DefaultMaxSessionTokens)
+	first, err := Resolve(in, p, "codex", nil, []string{"GITHUB_TOKEN"}, DefaultMaxSessionTokens)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,28 +21,28 @@ func TestResolve(t *testing.T) {
 		t.Fatal(first)
 	}
 	in.Agent.Instructions = new("")
-	next, err := Resolve(in, p, "codex", Deployment{}, []string{"GITHUB_TOKEN"}, DefaultMaxSessionTokens)
+	next, err := Resolve(in, p, "codex", nil, []string{"GITHUB_TOKEN"}, DefaultMaxSessionTokens)
 	if err != nil || next.Public.Agent.Instructions != "" || next.Public.Agent.Codex.Effort != "medium" {
 		t.Fatal(next, err)
 	}
-	if _, err := Resolve(in, p, "codex", Deployment{}, nil, DefaultMaxSessionTokens); err == nil {
+	if _, err := Resolve(in, p, "codex", nil, nil, DefaultMaxSessionTokens); err == nil {
 		t.Fatal("allowlist bypass")
 	}
 	in.Agent.Model = new(" ")
-	if _, err := Resolve(in, p, "codex", Deployment{}, []string{"GITHUB_TOKEN"}, DefaultMaxSessionTokens); err == nil {
+	if _, err := Resolve(in, p, "codex", nil, []string{"GITHUB_TOKEN"}, DefaultMaxSessionTokens); err == nil {
 		t.Fatal("blank model")
 	}
 	t.Setenv("GITHUB_TOKEN", "a")
-	env, err := (Deployment{}).ResolveEnvironment(EnvironmentInput{Env: in.Sandbox.Env, EnvFrom: first.Public.Sandbox.EnvFrom}, EnvironmentInput{}, []string{"GITHUB_TOKEN"})
+	env, err := (Deployment{}).ResolveEnvironment(EnvironmentInput{Env: in.Sandbox.Env, EnvFrom: first.Public.Sandbox.EnvFrom}, EnvironmentInput{}, nil, []string{"GITHUB_TOKEN"})
 	if err != nil || env["GITHUB_TOKEN"] != "a" {
 		t.Fatal(env, err)
 	}
 	t.Setenv("GITHUB_TOKEN", "b")
-	env, err = (Deployment{}).ResolveEnvironment(EnvironmentInput{Env: in.Sandbox.Env, EnvFrom: first.Public.Sandbox.EnvFrom}, EnvironmentInput{}, []string{"GITHUB_TOKEN"})
+	env, err = (Deployment{}).ResolveEnvironment(EnvironmentInput{Env: in.Sandbox.Env, EnvFrom: first.Public.Sandbox.EnvFrom}, EnvironmentInput{}, nil, []string{"GITHUB_TOKEN"})
 	if err != nil || env["GITHUB_TOKEN"] != "b" {
 		t.Fatal(env, err)
 	}
-	if _, err := (Deployment{}).ResolveEnvironment(EnvironmentInput{Env: in.Sandbox.Env, EnvFrom: first.Public.Sandbox.EnvFrom}, EnvironmentInput{}, nil); err == nil {
+	if _, err := (Deployment{}).ResolveEnvironment(EnvironmentInput{Env: in.Sandbox.Env, EnvFrom: first.Public.Sandbox.EnvFrom}, EnvironmentInput{}, nil, nil); err == nil {
 		t.Fatal("revoked allowlist accepted")
 	}
 }

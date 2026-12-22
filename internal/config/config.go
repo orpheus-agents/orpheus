@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/internal/broker/token"
 	"github.com/orpheus-agents/orpheus/internal/llm"
 	"github.com/orpheus-agents/orpheus/internal/secret"
@@ -27,19 +26,13 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var reserved = strings.Fields(`BROKER_SIGNING_KEY BROKER_ENCRYPTION_KEY ALL_PROXY NO_PROXY HTTP_PROXY HTTPS_PROXY all_proxy no_proxy http_proxy https_proxy HOME CODEX_HOME ORPHEUS_LAUNCH_ID ORPHEUS_HOOK_OPERATION_ID ORPHEUS_SESSION_ID ORPHEUS_WORKSPACE_PATH ORPHEUS_RUN_ID ORPHEUS_INPUT_FINGERPRINT ORPHEUS_AGENT_STATUS ORPHEUS_STOP_REASON ORPHEUS_BROWSER_AUTH ORPHEUS_PUBLIC_URL SAML_SP_ENTITY_ID SAML_IDP_METADATA_FILE SAML_SP_CERT_FILE SAML_SP_KEY_FILE BROWSER_SESSION_TTL_SECONDS PUBLIC_API_KEYS OPENAI_API_KEY CODEX_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID OPENAI_ORGANIZATION OPENAI_PROJECT_ID CHATGPT_BASE_URL ENV_ENCRYPTION_KEY AGENTBOX_API_KEY`)
 
 type Deployment struct {
-	FileSources      map[string]map[string]string
-	DirectValues     func(string) (map[string]string, error)
-	ServiceCodeByID  map[uuid.UUID]string
-	brokerSources    map[string]bool
 	origin           *url.URL
 	signer           *token.Key
-	Services         map[string]Service                 `toml:"services"`
-	CredentialStores map[string]session.CredentialStore `toml:"credential_stores"`
+	CredentialStores map[string]session.CredentialStore
 }
 
 func ReadDeployment(r io.Reader) (Deployment, error) {
 	var source struct {
-		Services         map[string]serviceDefinition[any] `toml:"services"`
 		CredentialStores map[string]struct {
 			Type        *string `toml:"type"`
 			Bucket      string  `toml:"bucket"`
@@ -49,21 +42,6 @@ func ReadDeployment(r io.Reader) (Deployment, error) {
 	}
 	out := Deployment{CredentialStores: map[string]session.CredentialStore{}}
 	if err := toml.NewDecoder(r).DisallowUnknownFields().Decode(&source); err != nil {
-		return out, err
-	}
-	services, err := parseServices(source.Services)
-	if err != nil {
-		return out, err
-	}
-	out.Services = services
-	out.FileSources = make(map[string]map[string]string)
-	for code, v := range source.Services {
-		out.FileSources[code] = make(map[string]string)
-		for field, c := range v.Credentials {
-			out.FileSources[code][field] = c.Env
-		}
-	}
-	if err := out.indexServices(); err != nil {
 		return out, err
 	}
 	for name, raw := range source.CredentialStores {
@@ -174,18 +152,17 @@ func invalid(message string, path ...any) *session.APIError {
 	p.Problem.Details = []session.Detail{{Path: append([]any{"body"}, path...), Code: "invalid_value"}}
 	return p
 }
-func Resolve(in session.ConfigurationInput, profile llm.ProfileInput, harness string, p Deployment, allowlist []string, defaultMaxTokens int64) (session.ResolvedConfiguration, error) {
+func Resolve(in session.ConfigurationInput, profile llm.ProfileInput, harness string, ids ServiceIDs, allowlist []string, defaultMaxTokens int64) (session.ResolvedConfiguration, error) {
 	var out session.ResolvedConfiguration
 	if err := ValidateSandbox(in.Sandbox); err != nil {
 		return out, err
 	}
-	_, err := p.ValidateServiceCodes(in.Sandbox.Services, "configuration", "sandbox")
+	_, err := ids.ValidateServiceCodes(in.Sandbox.Services, "configuration", "sandbox")
 	refs := append([]string{}, in.Sandbox.EnvFrom...)
 	slices.Sort(refs)
 	if err != nil {
 		return out, err
 	}
-	allowlist = p.EnvironmentAllowlist(allowlist)
 	hooks, err := resolveHooks(in.Hooks)
 	if err != nil {
 		return out, err
@@ -349,7 +326,7 @@ func (s Settings) Runtime(api bool) (Deployment, *secret.Cipher, error) {
 		return p, nil, err
 	}
 	for _, ref := range s.HarnessEnvAllowlist {
-		if p.brokerSources[ref] || ref == "BROKER_SIGNING_KEY" || ref == "BROKER_ENCRYPTION_KEY" {
+		if ref == "BROKER_SIGNING_KEY" || ref == "BROKER_ENCRYPTION_KEY" {
 			return p, nil, errors.New("HARNESS_ENV_ALLOWLIST contains a broker secret")
 		}
 	}

@@ -429,9 +429,11 @@ func TestUncertainHookStartRetriesSameOperation(t *testing.T) {
 	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
 		t.Fatal(err)
 	}
-	service := config.Service{Environment: map[string]config.DirectValue{"FIRST": {Literal: new("first")}}}
-	s.Deployment.Services = map[string]config.Service{"test": service}
-	a, err := s.Accept(t.Context(), store.Admission{Key: uuid.New(), Create: &session.CreateSession{Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "p"}, Sandbox: session.SandboxInput{Template: "codex", Services: []string{"test"}}, Limits: session.Limits{RunTimeoutSeconds: 3600}, Hooks: &session.HooksInput{AfterCreate: new("#!/bin/sh\n# after_create\n")}}, Messages: []session.TextMessage{{Text: "test"}}}})
+	service, err := s.SaveService(t.Context(), nil, []byte(`{"code":"test","name":"Test","description":"Test service","delivery":"direct","endpoint":"https://example.test","environment":{"FIRST":"first"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = s.Accept(t.Context(), store.Admission{Key: uuid.New(), Create: &session.CreateSession{Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "p"}, Sandbox: session.SandboxInput{Template: "codex", Services: []string{"test"}}, Limits: session.Limits{RunTimeoutSeconds: 3600}, Hooks: &session.HooksInput{AfterCreate: new("#!/bin/sh\n# after_create\n")}}, Messages: []session.TextMessage{{Text: "test"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,8 +454,9 @@ func TestUncertainHookStartRetriesSameOperation(t *testing.T) {
 		t.Fatal("uncertain Start was not reached")
 	}
 	e.Disconnect()
-	service.Environment = map[string]config.DirectValue{"SECOND": {Literal: new("second")}}
-	s.Deployment.Services["test"] = service
+	if _, err := s.SaveService(t.Context(), &service.ID, []byte(`{"environment":{"SECOND":"second"}}`)); err != nil {
+		t.Fatal(err)
+	}
 	tickUntil(t, e, func() bool { return box.startAttempts == 2 })
 	h, err := s.Hook(t.Context(), a.RunID, "after_create")
 	if err != nil || h == nil || h.Status != "running" || len(box.invoked) != 1 {

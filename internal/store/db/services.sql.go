@@ -14,7 +14,7 @@ import (
 
 const addRunServices = `-- name: AddRunServices :exec
 INSERT INTO run_services(run_id,service_code,service_id)
-SELECT $1, code, NULLIF(id, '00000000-0000-0000-0000-000000000000'::uuid)
+SELECT $1, code, id
 FROM (SELECT unnest($2::text[]) AS code, unnest($3::uuid[]) AS id) AS a
 `
 
@@ -31,7 +31,7 @@ func (q *Queries) AddRunServices(ctx context.Context, arg AddRunServicesParams) 
 
 const addSessionServices = `-- name: AddSessionServices :exec
 INSERT INTO session_services(session_id,service_code,service_id)
-SELECT $1, code, NULLIF(id, '00000000-0000-0000-0000-000000000000'::uuid)
+SELECT $1, code, id
 FROM (SELECT unnest($2::text[]) AS code, unnest($3::uuid[]) AS id) AS a
 `
 
@@ -264,32 +264,24 @@ func (q *Queries) RunServices(ctx context.Context, dollar_1 []uuid.UUID) ([]RunS
 }
 
 const selectServices = `-- name: SelectServices :many
-SELECT id, code, name, description, endpoint, delivery, broker, environment, credentials, secret_id, created_at, updated_at FROM services WHERE code = ANY($1::text[]) ORDER BY code FOR KEY SHARE
+SELECT code, id FROM services WHERE code = ANY($1::text[]) ORDER BY code FOR KEY SHARE
 `
 
-func (q *Queries) SelectServices(ctx context.Context, dollar_1 []string) ([]Service, error) {
+type SelectServicesRow struct {
+	Code string    `json:"code"`
+	ID   uuid.UUID `json:"id"`
+}
+
+func (q *Queries) SelectServices(ctx context.Context, dollar_1 []string) ([]SelectServicesRow, error) {
 	rows, err := q.db.Query(ctx, selectServices, dollar_1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Service{}
+	items := []SelectServicesRow{}
 	for rows.Next() {
-		var i Service
-		if err := rows.Scan(
-			&i.ID,
-			&i.Code,
-			&i.Name,
-			&i.Description,
-			&i.Endpoint,
-			&i.Delivery,
-			&i.Broker,
-			&i.Environment,
-			&i.Credentials,
-			&i.SecretID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
+		var i SelectServicesRow
+		if err := rows.Scan(&i.Code, &i.ID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

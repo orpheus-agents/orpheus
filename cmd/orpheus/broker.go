@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -20,11 +19,7 @@ import (
 // Keep connections alive beyond the proxy's 60-second idle timeout.
 const brokerIdleTimeout = 90 * time.Second
 
-func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool, publicAddr, systemAddr string) error {
-	p, err := config.LoadDeployment(settings.ConfigFile)
-	if err != nil {
-		return errors.New("invalid broker deployment configuration")
-	}
+func runBroker(ctx context.Context, pool *pgxpool.Pool, publicAddr, systemAddr string) error {
 	key, err := token.ParseKey(os.Getenv("BROKER_SIGNING_KEY"))
 	if err != nil {
 		return err
@@ -33,7 +28,7 @@ func runBroker(ctx context.Context, settings config.Settings, pool *pgxpool.Pool
 	if err != nil {
 		return err
 	}
-	h := broker.New(p, key, db.New(pool), cipher)
+	h := broker.New(key, db.New(pool), cipher)
 	defer h.Wait()
 	var ready atomic.Bool
 	public := brokerServer(publicAddr, h, 7*time.Second)

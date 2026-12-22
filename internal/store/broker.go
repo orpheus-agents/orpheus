@@ -51,9 +51,6 @@ func (s *Store) BrokerServiceCodes(ctx context.Context, requests []db.BrokerRequ
 	codes := make(map[uuid.UUID]string)
 	ids := make([]uuid.UUID, 0, len(requests))
 	for _, r := range requests {
-		if code, ok := s.Deployment.ServiceCodeByID[r.ServiceID]; ok {
-			codes[r.ServiceID] = code
-		}
 		ids = append(ids, r.ServiceID)
 	}
 	if len(ids) == 0 {
