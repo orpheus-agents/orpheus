@@ -485,7 +485,7 @@ func (e *Executor) settleEnvironment(ctx context.Context, record store.SessionRe
 		return err
 	}
 	state, code, message := "pausing", "environment_unavailable", "Sandbox pause failed; retrying."
-	if !record.AllowMultipleRuns {
+	if !record.AllowMultipleRuns || record.SandboxState == "deleting" {
 		state, code, message = "deleting", "sandbox_delete_failed", "Sandbox deletion failed; retrying."
 	}
 	if stateErr := e.state(ctx, state, &session.Error{Code: code, Message: message, Phase: new("recovery"), Details: []session.Detail{}}); stateErr != nil {
@@ -497,7 +497,7 @@ func (e *Executor) settleEnvironment(ctx context.Context, record store.SessionRe
 	return nil
 }
 func (e *Executor) settleEnvironmentNow(ctx context.Context, record store.SessionRecord) error {
-	if record.AllowMultipleRuns {
+	if record.AllowMultipleRuns && record.SandboxState != "deleting" {
 		return e.pauseNow(ctx, record)
 	}
 	return e.deleteNow(ctx, record)

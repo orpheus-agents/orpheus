@@ -461,7 +461,24 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 
 		return e.cancelRun(ctx, record, *run)
 	}
-	if err := e.ensureSandbox(ctx, &record, run); err != nil {
+	// A failed reconnect must not prevent timeout or reset cancellation.
+	sandboxCtx := ctx
+	if run.ExecutionStartedAt != nil && run.AgentStatus == nil {
+		if err := e.beginCancellation(ctx, run); err != nil {
+			return err
+		}
+		if run.CancelAttemptedAt != nil {
+			limit := max(2*time.Minute, e.Store.Settings.CancelGrace+time.Minute)
+			remaining := run.CancelAttemptedAt.Add(limit).Sub(e.now())
+			if remaining <= 0 {
+				return e.retireSandbox(ctx, run.ID)
+			}
+			var cancel context.CancelFunc
+			sandboxCtx, cancel = context.WithTimeout(ctx, remaining)
+			defer cancel()
+		}
+	}
+	if err := e.ensureSandbox(sandboxCtx, &record, run); err != nil {
 		return err
 	}
 	record, run, err = e.read(ctx)
@@ -488,52 +505,11 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 			}
 		}
 	}
-	if run.DeadlineAt != nil && !time.Now().Before(*run.DeadlineAt) && run.CancelRequestedAt == nil {
-		if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-			current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-			if err != nil {
-				return err
-			}
-			if current.Status.Terminal() || current.CancelRequestedAt != nil {
-				return nil
-			}
-			current.CancelRequestedAt = new(time.Now().UTC())
-			current.StopReason = new("run_timeout")
-			current.Status = session.Cancelling
-			return store.PublishRun(ctx, tx, r, &current)
-		}); err != nil {
+	if run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
+		if err := e.forceStop(sandboxCtx, record, *run); err != nil {
 			return err
 		}
-		record, run, err = e.read(ctx)
-		if err != nil {
-			return err
-		}
-		if run == nil {
-			return nil
-		}
-	}
-	if run.CancelRequestedAt != nil {
-		if run.CancelAttemptedAt == nil {
-			if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-				current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-				if err != nil {
-					return err
-				}
-				if current.CancelAttemptedAt == nil {
-					current.CancelAttemptedAt = new(time.Now().UTC())
-				}
-				run.CancelAttemptedAt = current.CancelAttemptedAt
-				return store.PublishRun(ctx, tx, r, &current)
-			}); err != nil {
-				return err
-			}
-		}
-		if !time.Now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
-			if err := e.forceStop(ctx, record, *run); err != nil {
-				return err
-			}
-			return e.ensureHarness(ctx, &record, run)
-		}
+		return e.ensureHarness(sandboxCtx, &record, run)
 	}
 	if err := e.ensureHarness(ctx, &record, run); err != nil {
 		return err

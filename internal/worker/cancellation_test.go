@@ -1,0 +1,145 @@
+//go:build integration
+
+package worker
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/internal/harness"
+	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store"
+)
+
+type disconnectedSandbox struct {
+	*hookRemote
+}
+
+func (b disconnectedSandbox) Connect(ctx context.Context, _ string, _ time.Duration) (harness.Sandbox, error) {
+	b.resumes++
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("unbounded reconnect")
+	}
+	return nil, harness.ErrUncertain
+}
+
+func TestCancellationWithoutSandboxAccess(t *testing.T) {
+	for _, tc := range []struct {
+		reason   string
+		reusable bool
+	}{
+		{"run_timeout", true},
+		{"user_request", false},
+		{"token_limit", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			ctx := t.Context()
+			s, box, a, e := setupHooksSession(t, tc.reusable, true, false)
+			tickUntil(t, e, func() bool { return box.starts == 1 })
+			switch tc.reason {
+			case "run_timeout":
+				if _, err := s.Pool.Exec(ctx, "UPDATE runs SET deadline_at=now()-interval '1 second' WHERE id=$1", a.RunID); err != nil {
+					t.Fatal(err)
+				}
+			case "user_request":
+				if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+					t.Fatal(err)
+				}
+			case "token_limit":
+				box.usage = []harness.UsageReport{capReport("turn-1")}
+				tick(t, e)
+			}
+			e.Disconnect()
+			e.Platform = disconnectedSandbox{box}
+			if err := e.Tick(ctx); !errors.Is(err, harness.ErrUncertain) {
+				t.Fatal(err)
+			}
+			_, run, err := s.Read(ctx, a.SessionID)
+			if err != nil || run == nil || run.Status != session.Cancelling || run.CancelAttemptedAt == nil || run.StopReason == nil || *run.StopReason != tc.reason {
+				t.Fatal(run, err)
+			}
+
+			// A new worker must honor the original clock without renewing the lease.
+			e = executor(a.SessionID, s, box.remote)
+			e.Platform = disconnectedSandbox{box}
+			defer e.Disconnect()
+			now := run.CancelAttemptedAt.Add(2*time.Minute - time.Second)
+			e.clock = func() time.Time { return now }
+			if err := e.Tick(ctx); !errors.Is(err, harness.ErrUncertain) {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+			resumes := box.resumes
+			tick(t, e)
+			view, err := s.Run(ctx, a.SessionID, a.RunID)
+			if err != nil || view.Status != session.Cancelled || view.StopReason == nil || *view.StopReason != tc.reason || view.StopMethod == nil || *view.StopMethod != "forced" || view.Hooks[2].Status != "skipped" {
+				t.Fatal(view, err)
+			}
+			record, active, err := s.Read(ctx, a.SessionID)
+			if err != nil || active != nil || record.SandboxState != "deleting" || !record.SlotReserved {
+				t.Fatal(record.SandboxState, active, err)
+			}
+			if tc.reusable {
+				_, err = s.Accept(ctx, store.Admission{SessionID: a.SessionID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "next"}}})
+				if err == nil || err.Error() != "session_unavailable" {
+					t.Fatal(err)
+				}
+			}
+
+			// Simulate a lost Delete acknowledgement, then restart before retry.
+			box.lostDelete = true
+			tick(t, e)
+			record, _, err = s.Read(ctx, a.SessionID)
+			if err != nil || !record.SlotReserved || record.SandboxState != "deleting" || record.SandboxError == nil || record.SandboxError.Code != "sandbox_delete_failed" {
+				t.Fatal(record.SandboxState, record.SandboxError, err)
+			}
+			again := executor(a.SessionID, s, box.remote)
+			defer again.Disconnect()
+			tick(t, again)
+			record, _, err = s.Read(ctx, a.SessionID)
+			if err != nil || record.SlotReserved || record.SandboxState != "deleted" || box.resumes != resumes || box.deletes != 2 || box.pauses != 0 {
+				t.Fatal(record.SandboxState, box.resumes, box.deletes, box.pauses, err)
+			}
+		})
+	}
+}
+
+type stalledProcesses struct{ *remote }
+
+func (b stalledProcesses) Processes(ctx context.Context) ([]harness.Process, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("unbounded process listing")
+	}
+	return nil, harness.ErrUncertain
+}
+
+func TestCancellationWhenProcessListingFails(t *testing.T) {
+	s, box, a, e := setup(t)
+	ctx := t.Context()
+	tick(t, e)
+	if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	s.Settings.CancelGrace = 3 * time.Minute
+	tick(t, e)
+	_, run, err := s.Read(ctx, a.SessionID)
+	if err != nil || run == nil || run.CancelAttemptedAt == nil {
+		t.Fatal(run, err)
+	}
+	now := run.CancelAttemptedAt.Add(s.Settings.CancelGrace)
+	e.clock = func() time.Time { return now }
+	e.sandbox = stalledProcesses{box}
+	if err := e.Tick(ctx); !errors.Is(err, harness.ErrUncertain) {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	tick(t, e)
+	tick(t, e)
+	view, err := s.Session(ctx, a.SessionID)
+	if err != nil || view.Status != session.Cancelled || view.Sandbox.State != "deleted" || box.cancels != 1 || box.deletes != 1 || box.resumes != 0 {
+		t.Fatal(view, box.cancels, box.deletes, box.resumes, err)
+	}
+}

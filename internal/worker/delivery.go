@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -230,6 +231,72 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		return nil
 	})
 }
+
+func (e *Executor) beginCancellation(ctx context.Context, run *store.RunRecord) error {
+	now := e.now()
+	timedOut := run.DeadlineAt != nil && !now.Before(*run.DeadlineAt)
+	if run.CancelAttemptedAt != nil || (!timedOut && run.CancelRequestedAt == nil) {
+		return nil
+	}
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		current, err := store.GetRun(ctx, tx, e.ID, run.ID)
+		if err != nil {
+			return err
+		}
+		if current.Status.Terminal() || current.AgentStatus != nil || current.CancelAttemptedAt != nil {
+			*run = current
+			return nil
+		}
+		if current.CancelRequestedAt == nil {
+			current.CancelRequestedAt = &now
+			current.StopReason = new("run_timeout")
+			current.Status = session.Cancelling
+		}
+		current.CancelAttemptedAt = &now
+		*run = current
+		return store.PublishRun(ctx, tx, r, run)
+	})
+}
+
+// Retire the sandbox and finish the run atomically. A sending deletion is
+// retried directly through AgentBox, without a final sync inside the guest.
+func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
+	e.Disconnect()
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		run, err := store.GetRun(ctx, tx, e.ID, rid)
+		if err != nil {
+			return err
+		}
+		if run.Status != session.Cancelling || run.AgentStatus != nil || r.SandboxID == nil {
+			return nil
+		}
+		params, err := json.Marshal(*r.SandboxID)
+		if err != nil {
+			return err
+		}
+		q := db.New(tx)
+		op, err := q.CreateOperation(ctx, db.CreateOperationParams{ID: uuid.New(), SessionID: e.ID, RunID: &rid, Kind: "sandbox_delete", Parameters: params})
+		if err != nil {
+			return err
+		}
+		op.Status, op.AttemptedAt = "sending", new(e.now())
+		if err := store.SaveOperation(ctx, tx, &op); err != nil {
+			return err
+		}
+		if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+			r.SandboxState = "deleting"
+			r.SandboxError = nil
+		}); err != nil {
+			return err
+		}
+		if err := q.SkipPendingHooks(ctx, rid); err != nil {
+			return err
+		}
+		run.AgentStatus = new(session.Cancelled)
+		return store.Finish(ctx, tx, r, &run, session.Cancelled, nil, new("forced"))
+	})
+}
+
 func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
 	if run.ExecutionStartedAt == nil {
 		return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
@@ -244,17 +311,9 @@ func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, ru
 	if err != nil {
 		return err
 	}
-	if run.CancelAttemptedAt == nil {
-		if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-			current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-			if err != nil {
-				return err
-			}
-			current.CancelAttemptedAt = new(time.Now().UTC())
-			return store.PublishRun(ctx, tx, r, &current)
-		}); err != nil {
-			return err
-		}
+	// A cancellation can also arrive during the snapshot refresh.
+	if err := e.beginCancellation(ctx, &run); err != nil {
+		return err
 	}
 	turn := run.NativeTurnID
 	if turn == nil && record.Configuration.Harness == "opencode" {
