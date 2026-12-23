@@ -62,6 +62,10 @@ func TestLLMCatalogHTTP(t *testing.T) {
 			externalRequest(t, server, "GET", base+"?"+query, "", "", 422)
 		}
 	}
+	repeated := "/api/v1/accounts/limits?account_ids=" + uuid.NewString() + "&account_ids=" + uuid.NewString()
+	if raw := externalRequest(t, server, "GET", repeated, "", "", 422); !strings.Contains(string(raw), `["query","account_ids"]`) {
+		t.Fatal(string(raw))
+	}
 	for _, query := range []string{"account_ids=bad", "account_ids=", "account_ids=" + strings.Repeat(uuid.NewString()+",", 200) + uuid.NewString()} {
 		externalRequest(t, server, "GET", "/api/v1/accounts/limits?"+query, "", "", 422)
 	}
