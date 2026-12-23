@@ -419,6 +419,20 @@ func (e *Executor) rememberProcessEnvironment(process harness.Process) {
 	e.redactor.Add(values...)
 }
 func (e *Executor) recoverDead(ctx, ioCtx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
+	// Process absence is independent of history recovery. Persist it before
+	// reading guest files so a retry or restart cannot turn it into deletion.
+	if run.CancelRequestedAt != nil && run.StopMethod == nil {
+		if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+			current, err := store.GetRun(ctx, tx, e.ID, run.ID)
+			if err != nil {
+				return err
+			}
+			current.StopMethod = new("forced")
+			return store.PublishRun(ctx, tx, r, &current)
+		}); err != nil {
+			return err
+		}
+	}
 	// An unconfirmed batched injection cannot be reused even if its native
 	// history is readable. We have already verified process absence.
 	if run.CancelRequestedAt != nil && record.Configuration.Harness != "opencode" && run.NativeTurnID == nil {
@@ -437,12 +451,16 @@ func (e *Executor) recoverDead(ctx, ioCtx context.Context, record store.SessionR
 		}
 	}
 	snapshot, err := driver.Recover(ioCtx, record.ThreadID, record.HistoryPath, record.HarnessHome)
-	if err != nil {
-		if run.CancelRequestedAt != nil {
-			return e.cancelWithoutHistory(ctx, run.ID, "The stopped agent's history could not be recovered.")
-		}
-		return err
+	if err == nil {
+		err = e.saveRecovered(ctx, run, snapshot)
 	}
+	if failure, ok := errors.AsType[*harness.ExecutionError](err); ok && failure.Code == "context_lost" && run.CancelRequestedAt != nil {
+		return e.cancelWithoutHistory(ctx, run.ID, "The stopped agent's history is unavailable or inconsistent.")
+	}
+	return err
+}
+
+func (e *Executor) saveRecovered(ctx context.Context, run store.RunRecord, snapshot harness.Snapshot) error {
 	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
 		if err := store.Reconcile(ctx, tx, r, snapshot); err != nil {
 			return err
@@ -470,15 +488,19 @@ func (e *Executor) cancelWithoutHistory(ctx context.Context, rid uuid.UUID, mess
 		if err != nil {
 			return err
 		}
-		if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
-			r.SandboxState = "unavailable"
-			r.SandboxLastKnownState = new("unavailable")
-			r.SandboxError = &session.Error{Code: "context_lost", Message: message, Phase: new("recovery"), Details: []session.Detail{}}
-		}); err != nil {
-			return err
-		}
-		return store.AgentFinished(ctx, tx, r, &run, session.Cancelled, nil, new("forced"))
+		return cancelWithoutHistory(ctx, tx, r, &run, message)
 	})
+}
+
+func cancelWithoutHistory(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store.RunRecord, message string) error {
+	if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+		r.SandboxState = "unavailable"
+		r.SandboxLastKnownState = new("unavailable")
+		r.SandboxError = &session.Error{Code: "context_lost", Message: message, Phase: new("recovery"), Details: []session.Detail{}}
+	}); err != nil {
+		return err
+	}
+	return store.AgentFinished(ctx, tx, r, run, session.Cancelled, nil, new("forced"))
 }
 
 func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) error {

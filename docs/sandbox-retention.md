@@ -31,9 +31,11 @@ An attachment or history error does not prove that the agent stopped. The
 worker checks for a concurrent cancellation under the session lock before
 recording an execution failure. During cancellation, the worker continues
 to process termination even if it cannot open the account or read live history.
-After confirming process absence, it recovers history without opening the
-account. Unrecoverable history blocks continuation but does not require
-deleting a reusable sandbox. Final account sync remains part of cleanup.
+When the turn is known, the worker sends the interrupt before refreshing
+history. After confirming process absence it records `forced` and retries
+transient history errors within the remaining time without opening the account.
+Conflicting history or an expired recovery window blocks continuation but
+preserves the reusable sandbox. Final account sync remains part of cleanup.
 
 Retirement records `cancelled` with the original stop reason and method `forced`.
 It skips the final hook and credential sync, blocks new runs and schedules

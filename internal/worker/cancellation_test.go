@@ -321,7 +321,7 @@ func TestGraceLeavesTimeForProcessKill(t *testing.T) {
 	tick(t, e)
 	tick(t, e)
 	view, err := s.Session(t.Context(), a.SessionID)
-	if err != nil || view.Status != session.Cancelled || view.Sandbox.State != "paused" || len(box.killed) != 1 || box.deletes != 0 {
+	if err != nil || view.Status != session.Cancelled || view.Sandbox.State != "paused" || len(box.killed) != 1 || box.deletes != 0 || box.cancels != 1 {
 		t.Fatal(view, box.killed, box.deletes, err)
 	}
 }
@@ -402,6 +402,57 @@ func TestCancellationWhileHistoryIsUnavailable(t *testing.T) {
 			record, _, err := s.Read(t.Context(), a.SessionID)
 			if err != nil || v.Status != session.Cancelled || record.SandboxState != "unavailable" || box.pauses != 1 || box.deletes != 0 || len(box.killed) != 1 {
 				t.Fatal(v, record.SandboxState, box.pauses, box.deletes, box.killed, err)
+			}
+		})
+	}
+}
+
+func TestConfirmedStopSurvivesHistoryRecovery(t *testing.T) {
+	for _, outcome := range []string{"retry", "expired", "conflict"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			s, box, a, e := setup(t)
+			tick(t, e)
+			if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+				t.Fatal(err)
+			}
+			tick(t, e)
+			e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+			if outcome == "conflict" {
+				box.turns[0].Items[0].InputID = a.MessageID.String()
+				box.turns[0].Items[0].Text = "conflicting input"
+				tick(t, e)
+			} else {
+				box.snapshotError = harness.ErrUncertain
+				if err := e.Tick(ctx); !errors.Is(err, harness.ErrUncertain) {
+					t.Fatal(err)
+				}
+				v, err := s.Run(ctx, a.SessionID, a.RunID)
+				if err != nil || v.Status != session.Cancelling || v.StopMethod == nil || *v.StopMethod != "forced" {
+					t.Fatal(v, err)
+				}
+				e.Disconnect()
+				again := executor(a.SessionID, s, box)
+				defer again.Disconnect()
+				e = again
+				if outcome == "expired" {
+					e.clock = func() time.Time { return time.Now().Add(3 * time.Minute) }
+				}
+				box.snapshotError = nil
+				tick(t, e)
+			}
+			tick(t, e)
+			want := "unavailable"
+			if outcome == "retry" {
+				want = "paused"
+			}
+			v, err := s.Session(ctx, a.SessionID)
+			if err != nil || v.Status != session.Cancelled || v.Sandbox.State != want || len(box.killed) != 1 || box.pauses != 1 || box.deletes != 0 {
+				t.Fatal(v, box.killed, box.pauses, box.deletes, err)
+			}
+			messages, err := store.Messages(ctx, s.Pool, a.RunID)
+			if err != nil || len(messages) != 1 || messages[0].Text != "task" {
+				t.Fatal(messages, err)
 			}
 		})
 	}

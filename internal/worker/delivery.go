@@ -277,6 +277,9 @@ func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
 		if run.Status != session.Cancelling || run.AgentStatus != nil || r.SandboxID == nil {
 			return nil
 		}
+		if run.StopMethod != nil {
+			return cancelWithoutHistory(ctx, tx, r, &run, "The stopped agent's history could not be recovered in time.")
+		}
 		params, err := json.Marshal(*r.SandboxID)
 		if err != nil {
 			return err

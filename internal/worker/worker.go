@@ -576,9 +576,11 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
-	if run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
-		if err := e.forceStop(w.ioCtx, record, *run); err != nil {
-			return err
+	if run.StopMethod != nil || (run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace))) {
+		if run.StopMethod == nil {
+			if err := e.forceStop(w.ioCtx, record, *run); err != nil {
+				return err
+			}
 		}
 		// Once the process is gone, account setup cannot affect the stop.
 		driver := e.NewDriver(e.sandbox, record, run.ID, session.Credentials{})
@@ -612,6 +614,13 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
+	// A stalled history read must not consume the interrupt opportunity.
+	interrupted := run.CancelRequestedAt != nil && (run.NativeTurnID != nil || record.Configuration.Harness == "opencode")
+	if interrupted {
+		if err := e.cancelRun(w.ioCtx, record, *run); err != nil {
+			return err
+		}
+	}
 	if dispatched {
 		if err := e.refresh(w.ioCtx, record); err != nil {
 			return err
@@ -635,7 +644,7 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 		}
 	}
 	// The locked dispatch check can be the first to observe cancellation.
-	if run.CancelRequestedAt != nil && run.ExecutionStartedAt != nil {
+	if !interrupted && run.CancelRequestedAt != nil && run.ExecutionStartedAt != nil {
 		if err := e.checkCancellation(ctx, w, run); err != nil {
 			return err
 		}
