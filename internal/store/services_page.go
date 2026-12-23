@@ -37,7 +37,7 @@ func (s *Store) Services(ctx context.Context, codes []string, search *string, li
 		if len(codes) > 0 || strings.TrimSpace(*search) == "" || strings.ContainsRune(*search, 0) || !utf8.ValidString(*search) {
 			return page, templates.Invalid("query", "search", "invalid_value", "Provide nonempty search text without code filters.")
 		}
-		term = strings.ToLower(*search)
+		term = *search
 	}
 	codes = slices.Sorted(slices.Values(codes))
 	raw, _ := json.Marshal(codes)

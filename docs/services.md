@@ -54,7 +54,8 @@ Set `limit` from 1 to 200. Pass either non-null `next_cursor` or `prev_cursor` a
 with the same filters. Restart from the first page when filters change.
 
 Use `?search=help` for a literal, case-insensitive substring in the code,
-name or description. Alternatively, use `?code=gitlab&code=helpdesk`
+name or description. The query uses PostgreSQL’s `und-x-icu` collation for both operands.
+Alternatively, use `?code=gitlab&code=helpdesk`
 to look up up to 50 distinct exact codes. Missing codes are omitted.
 
 ## Selections

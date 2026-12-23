@@ -181,7 +181,7 @@ func TestServicePages(t *testing.T) {
 	server, s := testServer(t)
 	const path = "/api/v1/services"
 	if _, err := s.Pool.Exec(t.Context(), `INSERT INTO services (id,code,name,description,endpoint,delivery,environment,credentials)
- SELECT gen_random_uuid(), 'svc-'||lpad(i::text,2,'0'), 'Report '||i, CASE WHEN i=52 THEN 'Last_%' ELSE 'Other' END,
+ SELECT gen_random_uuid(), 'svc-'||lpad(i::text,2,'0'), 'Équipe Report '||i, CASE WHEN i=52 THEN 'Отчёт Last_%' ELSE 'Other' END,
  'https://example.org','direct','{"HOST":{"from":"endpoint"}}','{}' FROM generate_series(1,52) i`); err != nil {
 		t.Fatal(err)
 	}
@@ -201,10 +201,18 @@ func TestServicePages(t *testing.T) {
 	if !reflect.DeepEqual(get("?cursor="+*last.PrevCursor), first) {
 		t.Fatal("backward page changed")
 	}
-	for _, q := range []string{"?search=LAST_%25", "?search=REPORT+52", "?search=SVC-52", "?code=absent&code=svc-52"} {
+	for _, q := range []string{"?search=отЧЁт", "?search=LAST_%25", "?search=REPORT+52", "?search=SVC-52", "?code=absent&code=svc-52"} {
 		if p := get(q); len(p.Items) != 1 || p.Items[0].Code != "svc-52" || p.NextCursor != nil || p.PrevCursor != nil {
 			t.Fatal(q, p)
 		}
+	}
+	unicodePage := get("?search=éQUipe")
+	if unicodePage.NextCursor == nil || len(unicodePage.Items) != 50 {
+		t.Fatal(unicodePage)
+	}
+	end := get("?search=éQUipe&cursor=" + *unicodePage.NextCursor)
+	if len(end.Items) != 2 || end.PrevCursor == nil || !reflect.DeepEqual(get("?search=éQUipe&cursor="+*end.PrevCursor), unicodePage) {
+		t.Fatal(end)
 	}
 	filtered := get("?code=svc-52&code=svc-01&limit=1")
 	if filtered.NextCursor == nil || filtered.Items[0].Code != "svc-01" {
