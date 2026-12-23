@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,16 @@ func (e *Executor) finalizationEnd(h store.HookExecution) time.Time {
 		end = end.Add(e.Store.Settings.CancelGrace + hookKillResultWait + 3*e.Store.Settings.WorkerPoll)
 	}
 	return end
+}
+
+// Wake at the execution deadline and leave room for a fresh observation
+// after a stalled RPC during the stop sequence.
+func (e *Executor) finalHookBudget(h store.HookExecution, now time.Time) time.Duration {
+	if now.Before(*h.DeadlineAt) {
+		return h.DeadlineAt.Sub(now)
+	}
+	left := e.finalizationEnd(h).Sub(now)
+	return min(left, 5*time.Second, max(100*time.Millisecond, left/3))
 }
 
 func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
@@ -44,14 +55,22 @@ func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, 
 				return nil
 			})
 		}
-		remaining := e.finalizationEnd(*h).Sub(e.now())
+		remaining := e.finalHookBudget(*h, e.now())
 		if remaining <= 0 {
 			return e.finishFinalization(ctx, run.ID)
 		}
 		guest, cancel := context.WithTimeout(ctx, remaining)
 		defer cancel()
 		done, err := e.advanceFinalHook(guest, record, run)
-		if ctx.Err() == nil && (guest.Err() != nil || !e.now().Before(e.finalizationEnd(*h))) {
+		// Tick's generic absence check has no finalization deadline.
+		if errors.Is(err, harness.ErrNotFound) && record.SandboxID != nil {
+			_, infoErr := e.Platform.Info(guest, *record.SandboxID)
+			if errors.Is(infoErr, harness.ErrNotFound) {
+				return harness.FailureCause("sandbox_lost", "Sandbox is no longer available.", err)
+			}
+			err = harness.ErrUncertain
+		}
+		if ctx.Err() == nil && !e.now().Before(e.finalizationEnd(*h)) {
 			return e.finishFinalization(ctx, run.ID)
 		}
 		if err != nil || !done {

@@ -301,6 +301,7 @@ func (e *Executor) Disconnect() {
 func (e *Executor) Run(ctx context.Context) {
 	defer e.Disconnect()
 	retryingGuest := false
+	var finalizing uuid.UUID
 	for ctx.Err() == nil {
 		started := e.now()
 		err := e.Tick(ctx)
@@ -345,6 +346,21 @@ func (e *Executor) Run(ctx context.Context) {
 			}
 			if run != nil && run.ExecutionStartedAt != nil && run.CancelRequestedAt != nil && run.CancelAttemptedAt == nil && run.AgentStatus == nil {
 				delay = min(delay, time.Second)
+			}
+			if run != nil && run.Status == session.Finalizing {
+				// The transition may have happened in failure handling. Do not
+				// spend a short hook budget sleeping before the first attempt.
+				if finalizing != run.ID {
+					finalizing = run.ID
+					continue
+				}
+				if h, err := e.Store.Hook(ctx, run.ID, "after_run"); err == nil && h != nil && h.DeadlineAt != nil {
+					for _, at := range []time.Time{*h.DeadlineAt, e.finalizationEnd(*h)} {
+						if started.Before(at) {
+							delay = min(delay, at.Sub(e.now()))
+						}
+					}
+				}
 			}
 			if cancelling {
 				// Retry a failed retirement write even after the guest deadline.
