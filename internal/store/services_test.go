@@ -158,3 +158,14 @@ func TestEmptyServicesPreserveLegacyFingerprint(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 }
+
+func TestServiceSearchASCII(t *testing.T) {
+	folded, from, to := serviceSearch("keys", false)
+	if folded != "keys" || from != "KEYS" || to != "keys" {
+		t.Fatal(folded, from, to)
+	}
+	_, from, _ = serviceSearch("keys", true)
+	if !strings.Contains(from, "K") || !strings.Contains(from, "ſ") {
+		t.Fatal(from)
+	}
+}

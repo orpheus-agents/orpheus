@@ -31,15 +31,23 @@ type servicePosition struct {
 // serviceSearch builds a translate() table for just the case variants that
 // can match the literal term. Use the same Unicode simple fold on every
 // database, including PostgreSQL installations with LC_CTYPE=C and no ICU.
-func serviceSearch(term string) (folded, variants, replacements string) {
+func serviceSearch(term string, unicodeSearch bool) (folded, variants, replacements string) {
 	var from, to strings.Builder
 	seen := make(map[rune]rune)
 	folded = strings.Map(func(r rune) rune {
+		if !unicodeSearch && r > unicode.MaxASCII {
+			return r
+		}
 		if canonical, ok := seen[r]; ok {
 			return canonical
 		}
 		seen[r] = r
 		for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+			// Even an ASCII search for "key" would otherwise send the
+			// Kelvin sign to databases that cannot represent it.
+			if !unicodeSearch && other > unicode.MaxASCII {
+				continue
+			}
 			seen[other] = r
 			from.WriteRune(other)
 			to.WriteRune(r)
@@ -70,8 +78,10 @@ func (s *Store) Services(ctx context.Context, codes []string, search *string, li
 		err.Problem.Details = []session.Detail{{Path: []any{"query", "cursor"}, Code: "invalid_value"}}
 		return page, err
 	}
-	folded, variants, replacements := serviceSearch(term)
 	err := s.Snapshot(ctx, func(tx pgx.Tx) error {
+		conn := tx.Conn().PgConn()
+		unicodeSearch := conn.ParameterStatus("server_encoding") == "UTF8" && conn.ParameterStatus("client_encoding") == "UTF8"
+		folded, variants, replacements := serviceSearch(term, unicodeSearch)
 		q := db.New(tx)
 		backward := pos.Direction == "prev"
 		rows, err := q.ListServices(ctx, db.ListServicesParams{Codes: codes, Search: folded, Variants: variants, Replacements: replacements, Backward: backward, Anchor: pos.Code, Inclusive: pos.Inclusive, PageLimit: int32(limit)})
