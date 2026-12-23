@@ -107,6 +107,7 @@ type operationResult struct {
 	TurnID      string  `json:"turn_id,omitzero"`
 	ID          string  `json:"id,omitzero"`
 	Path        *string `json:"path,omitzero"`
+	Conflict    bool    `json:"conflict,omitzero"`
 	Adopted     bool    `json:"adopted,omitzero"`
 	Initialized bool    `json:"initialized,omitzero"`
 	Accepted    *bool   `json:"accepted,omitzero"`

@@ -33,11 +33,22 @@ func (e *Executor) now() time.Time {
 }
 
 func openCreate(ctx context.Context, q db.DBTX, sid uuid.UUID) (*store.Operation, error) {
-	o, err := db.New(q).OpenSandboxCreate(ctx, sid)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	ops, err := db.New(q).OpenSandboxCreates(ctx, sid)
+	if err != nil || len(ops) == 0 {
+		return nil, err
 	}
-	return &o, err
+	return &ops[0], nil
+}
+
+func createDeadline(o store.Operation) time.Time {
+	if o.DeadlineAt != nil {
+		return *o.DeadlineAt
+	}
+	// Pre-deadline operations use the same start and timeout as migration 24.
+	if o.AttemptedAt != nil {
+		return o.AttemptedAt.Add(120 * time.Second)
+	}
+	return o.CreatedAt.Add(120 * time.Second)
 }
 
 func provisionProblem(code, message string) *session.Error {
@@ -103,11 +114,7 @@ func (e *Executor) provision(ctx context.Context, rid uuid.UUID, create bool, ch
 				return nil
 			}
 			if o.DeadlineAt == nil {
-				began := o.CreatedAt
-				if o.AttemptedAt != nil {
-					began = *o.AttemptedAt
-				}
-				o.DeadlineAt = new(began.Add(120 * time.Second))
+				o.DeadlineAt = new(createDeadline(*o))
 				if err := store.SaveOperation(ctx, tx, o); err != nil {
 					return err
 				}
@@ -239,7 +246,7 @@ func (e *Executor) reserveCheck(ctx context.Context, o *store.Operation) (bool, 
 			return nil
 		}
 		current.CheckAttempts = min(current.CheckAttempts+1, 1000000)
-		current.NextCheckAt = new(e.now().Add(retryDelay(current.CheckAttempts)))
+		current.NextCheckAt = new(e.now().Add(retryDelay(current.CheckAttempts)).Truncate(time.Microsecond))
 		if err := store.SaveOperation(ctx, tx, &current); err != nil {
 			return err
 		}
@@ -288,7 +295,13 @@ func (e *Executor) saveProvisionResult(ctx context.Context, o store.Operation, s
 		if err != nil {
 			return err
 		}
+		if o.Kind == "sandbox_create" && o.NextCheckAt != nil && !sameCheck(current, o) {
+			return errProvisionWait
+		}
 		current.Status = status
+		if errors.Is(failure, errProvisionMultiple) {
+			result = &operationResult{Conflict: true}
+		}
 		if result != nil {
 			current.Result, err = json.Marshal(result)
 			if err != nil {
@@ -327,8 +340,15 @@ func (e *Executor) findProvision(ctx context.Context, o store.Operation) (operat
 		return operationResult{}, errProvisionWait
 	}
 	callCtx, cancel := e.provisionContext(ctx, o)
+	started := e.now()
 	found, findErr := e.Platform.Find(callCtx, map[string]string{"orpheus_session_id": e.ID.String(), "orpheus_operation_id": o.ID.String()})
+	if findErr == nil && len(found) == 0 {
+		findErr = callCtx.Err()
+	}
 	cancel()
+	if findErr == nil && len(found) == 0 && o.AbandonedAt != nil && !started.Before(createDeadline(o)) {
+		return operationResult{}, e.closeEmptyCreate(ctx, o, started)
+	}
 	if findErr == nil && len(found) == 1 {
 		result := operationResult{SandboxID: found[0]}
 		return result, e.saveProvisionResult(ctx, o, "confirmed", &result, nil)
@@ -342,7 +362,7 @@ func (e *Executor) findProvision(ctx context.Context, o store.Operation) (operat
 	if err := e.saveProvisionResult(ctx, o, o.Status, nil, findErr); err != nil {
 		return operationResult{}, err
 	}
-	if len(found) > 1 {
+	if errors.Is(findErr, errProvisionMultiple) {
 		return operationResult{}, harness.Failure("sandbox_provision_conflict", "Multiple sandboxes match the creation operation.")
 	}
 	return operationResult{}, errProvisionWait
@@ -352,6 +372,9 @@ func (e *Executor) ensureProvision(ctx context.Context, record *store.SessionRec
 	result, err := decodeResult(o)
 	if err != nil {
 		return err
+	}
+	if result.Conflict {
+		return e.abandonProvision(ctx, run.ID, o.ID, provisionProblem("sandbox_provision_conflict", "Multiple sandboxes match the creation operation."))
 	}
 	if o.Status == "pending" {
 		_, err = e.provision(ctx, run.ID, false, func(tx pgx.Tx, r *store.SessionRecord, current *store.Operation) error {

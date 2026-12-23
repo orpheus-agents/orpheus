@@ -654,3 +654,120 @@ func TestProvisionLegacyStartingRecoversWithoutNewCreate(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestEmptyCreateReleasesCapacity(t *testing.T) {
+	ctx := t.Context()
+	s, r, a, e := setup(t)
+	s.Settings.MaxConcurrentSessions = 1
+	p := &provisionRemote{remote: r}
+	r.lostCreate = true
+	e.Platform = p
+	now := time.Now().UTC()
+	e.clock = func() time.Time { return now }
+	tick(t, e)
+	o := provisionOperation(t, s, a)
+	now = *o.DeadlineAt
+	tick(t, e)
+	assertProvisionTerminal(t, s, a, session.Failed, true)
+	admit := func() error {
+		_, err := s.Accept(ctx, store.Admission{Key: uuid.New(), Create: &session.CreateSession{AllowMultipleRuns: true, Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "p"}, Sandbox: session.SandboxInput{Template: "codex"}, Limits: session.Limits{RunTimeoutSeconds: 3600}}, Messages: []session.TextMessage{{Text: "next"}}}})
+		return err
+	}
+	if problem, ok := errors.AsType[*session.APIError](admit()); !ok || problem.Status != 503 || problem.Problem.Code != "capacity_exhausted" {
+		t.Fatal(problem)
+	}
+	tick(t, e)
+	if err := db.New(s.Pool).RestoreProvisionReservations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertProvisionTerminal(t, s, a, session.Failed, false)
+	closed := provisionOperation(t, s, a)
+	rec, _, err := s.Read(ctx, a.SessionID)
+	if err != nil || rec.SandboxState != "unavailable" || rec.SandboxError != nil || closed.Status != "failed" || closed.NextCheckAt != nil || closed.CheckAttempts != 1 || closed.AbandonedAt == nil || string(closed.FirstError) != string(o.FirstError) {
+		t.Fatal(closed, err)
+	}
+	if err := admit(); err != nil {
+		t.Fatal(err)
+	}
+	if p.findCalls != 1 || r.creates != 1 || r.starts != 0 || r.deletes != 0 {
+		t.Fatal("unexpected platform work")
+	}
+}
+
+func TestAbandonedCreateNeedsFreshEmptyLookup(t *testing.T) {
+	for _, scenario := range []string{"crossing", "stale", "known", "conflict", "legacy", "partial", "rollback"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			s, r, a, e := setup(t)
+			r.lostCreate = true
+			p := &provisionRemote{remote: r}
+			e.Platform = p
+			now := time.Now().UTC()
+			e.clock = func() time.Time { return now }
+			tick(t, e)
+			o := provisionOperation(t, s, a)
+			now = now.Add(10 * time.Second)
+			if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+				t.Fatal(err)
+			}
+			tick(t, e)
+			assertProvisionTerminal(t, s, a, session.Cancelled, true)
+			now = o.DeadlineAt.Add(time.Second)
+			exec := func(sql string) {
+				t.Helper()
+				if _, err := s.Pool.Exec(ctx, sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch scenario {
+			case "crossing":
+				now = o.DeadlineAt.Add(-time.Millisecond)
+				p.afterFind = func() { now = now.Add(time.Second) }
+			case "stale":
+				p.afterFind = func() {
+					exec("UPDATE operations SET next_check_at=next_check_at+interval '1 second' WHERE kind='sandbox_create'")
+				}
+			case "known":
+				p.afterFind = func() {
+					exec(`UPDATE operations SET result='{"sandbox_id":"sandbox"}',status='confirmed' WHERE kind='sandbox_create'`)
+				}
+			case "conflict":
+				p.found = []string{"a", "b"}
+			case "legacy":
+				exec(`UPDATE operations SET run_id=NULL,deadline_at=NULL,first_error='{"code":"sandbox_not_found_yet"}' WHERE kind='sandbox_create'`)
+			case "partial":
+				p.findError = errors.New("second page failed")
+			case "rollback":
+				exec("ALTER TABLE sessions ADD CONSTRAINT keep_slot CHECK (slot_reserved)")
+			}
+			if scenario == "rollback" {
+				if err := e.Tick(ctx); err == nil {
+					t.Fatal("expected rollback")
+				}
+				exec("ALTER TABLE sessions DROP CONSTRAINT keep_slot")
+			} else {
+				tick(t, e)
+			}
+			if scenario == "legacy" {
+				assertProvisionTerminal(t, s, a, session.Cancelled, false)
+				if !provisionOperation(t, s, a).DeadlineAt.Equal(o.AttemptedAt.Add(120 * time.Second)) {
+					t.Fatal("legacy deadline")
+				}
+				return
+			}
+			assertProvisionTerminal(t, s, a, session.Cancelled, true)
+			e.Disconnect()
+			e = executor(a.SessionID, s, r)
+			defer e.Disconnect()
+			e.Platform = p
+			e.clock = func() time.Time { return now }
+			now = now.Add(2 * time.Minute)
+			p.afterFind, p.findError, p.found = nil, nil, nil
+			tick(t, e)
+			assertProvisionTerminal(t, s, a, session.Cancelled, scenario == "conflict")
+			if (scenario == "known") != (r.deletes == 1) || r.creates != 1 || r.starts != 0 {
+				t.Fatal("unexpected sandbox use")
+			}
+		})
+	}
+}

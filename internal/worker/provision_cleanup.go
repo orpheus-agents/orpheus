@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,8 +14,71 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
-// Reuse the reserved-session executor. An empty search never proves that a
-// timed-out Create did not allocate a sandbox, even after its lease expired.
+// Never discard a newer observation, even if the operation ID is unchanged.
+func sameCheck(current, attempt store.Operation) bool {
+	return current.Status == attempt.Status && current.NextCheckAt != nil && attempt.NextCheckAt != nil &&
+		current.NextCheckAt.Equal(*attempt.NextCheckAt) && current.CheckAttempts == attempt.CheckAttempts
+}
+
+func (e *Executor) closeEmptyCreate(ctx context.Context, attempt store.Operation, started time.Time) error {
+	err := e.Store.Mutate(ctx, e.ID, true, func(tx pgx.Tx, r *store.SessionRecord) error {
+		q := db.New(tx)
+		ops, err := q.OpenSandboxCreates(ctx, e.ID)
+		if err != nil {
+			return err
+		}
+		if len(ops) != 1 || ops[0].ID != attempt.ID || !sameCheck(ops[0], attempt) {
+			return errProvisionWait
+		}
+		o := ops[0]
+		if o.AbandonedAt == nil || (o.Status != "uncertain" && o.Status != "sending") ||
+			started.Before(createDeadline(o)) || r.SandboxID != nil || r.LaunchID != nil || r.ProcessID != nil ||
+			(r.SandboxError != nil && r.SandboxError.Code == "sandbox_provision_conflict") {
+			return errProvisionWait
+		}
+		result, err := decodeResult(o)
+		if err != nil {
+			return err
+		}
+		if result.SandboxID != "" || result.Adopted || result.Conflict {
+			return errProvisionWait
+		}
+		owners, err := q.SandboxCreateOwner(ctx, o.ID)
+		if err != nil {
+			return err
+		}
+		if len(owners) != 1 || !owners[0].Status.Terminal() || owners[0].ExecutionStartedAt != nil ||
+			(owners[0].Error != nil && owners[0].Error.Code == "sandbox_provision_conflict") {
+			return errProvisionWait
+		}
+		active, err := store.ActiveRun(ctx, tx, e.ID)
+		if err != nil {
+			return err
+		}
+		work, err := q.ProvisionHasWork(ctx, e.ID)
+		if err != nil {
+			return err
+		}
+		if active != nil || work == nil || *work {
+			return errProvisionWait
+		}
+		o.Status, o.NextCheckAt, o.DeadlineAt = "failed", nil, new(createDeadline(o))
+		if err := store.SaveOperation(ctx, tx, &o); err != nil {
+			return err
+		}
+		r.SlotReserved = false
+		return store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+			r.SandboxState = "unavailable"
+			r.SandboxLastKnownState = new("unavailable")
+			r.SandboxError = nil
+		})
+	})
+	if err == nil {
+		slog.WarnContext(ctx, "Released abandoned sandbox creation after empty lookup", "session_id", e.ID, "operation_id", attempt.ID, "age", e.now().Sub(attempt.CreatedAt), "checks", attempt.CheckAttempts)
+	}
+	return err
+}
+
 func (e *Executor) settleProvision(ctx context.Context, o store.Operation) error {
 	adopted := false
 	if o.RunID == nil && o.AbandonedAt == nil {
@@ -49,6 +114,9 @@ func (e *Executor) settleProvision(ctx context.Context, o store.Operation) error
 	result, err := decodeResult(o)
 	if err != nil {
 		return err
+	}
+	if result.Conflict {
+		return e.state(ctx, "unavailable", provisionProblem("sandbox_provision_conflict", "Multiple sandboxes match the creation operation."))
 	}
 	if result.SandboxID == "" {
 		result, err = e.findProvision(ctx, o)
