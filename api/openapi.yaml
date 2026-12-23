@@ -2747,7 +2747,7 @@ paths:
                     items: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
                 - in: query
                   name: search
-                  description: Literal case-insensitive substring of code, name or description. Include at least one non-whitespace character. Incompatible with code.
+                  description: Literal case-insensitive substring of code, name or description. Include at least one non-whitespace character. Non-ASCII search requires UTF-8 database and client encodings. Incompatible with code.
                   schema: {type: string, minLength: 1}
                 - in: query
                   name: limit

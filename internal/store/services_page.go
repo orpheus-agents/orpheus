@@ -35,9 +35,6 @@ func serviceSearch(term string, unicodeSearch bool) (folded, variants, replaceme
 	var from, to strings.Builder
 	seen := make(map[rune]rune)
 	folded = strings.Map(func(r rune) rune {
-		if !unicodeSearch && r > unicode.MaxASCII {
-			return r
-		}
 		if canonical, ok := seen[r]; ok {
 			return canonical
 		}
@@ -81,6 +78,9 @@ func (s *Store) Services(ctx context.Context, codes []string, search *string, li
 	err := s.Snapshot(ctx, func(tx pgx.Tx) error {
 		conn := tx.Conn().PgConn()
 		unicodeSearch := conn.ParameterStatus("server_encoding") == "UTF8" && conn.ParameterStatus("client_encoding") == "UTF8"
+		if !unicodeSearch && utf8.RuneCountInString(term) != len(term) {
+			return templates.Invalid("query", "search", "invalid_value", "Non-ASCII service search requires UTF-8.")
+		}
 		folded, variants, replacements := serviceSearch(term, unicodeSearch)
 		q := db.New(tx)
 		backward := pos.Direction == "prev"

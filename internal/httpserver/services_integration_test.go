@@ -177,6 +177,31 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 	}
 }
 
+func TestServiceSearchEncoding(t *testing.T) {
+	server, s := testServer(t)
+	if _, err := s.Pool.Exec(t.Context(), `INSERT INTO services (id,code,name,description,endpoint,delivery,environment,credentials)
+ SELECT gen_random_uuid(), 'svc-'||i,'KEY Tool','Other','https://example.org','direct','{"HOST":{"from":"endpoint"}}','{}' FROM generate_series(1,2) i`); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/services?limit=1&search="
+	first := decodeHTTP[api.Services](t, externalRequest(t, server, "GET", path+"key", "", "", 200))
+	if len(first.Items) != 1 || first.NextCursor == nil {
+		t.Fatal(first)
+	}
+	var unicodeSearch bool
+	if err := s.Pool.QueryRow(t.Context(), "SELECT current_setting('server_encoding') = 'UTF8' AND current_setting('client_encoding') = 'UTF8'").Scan(&unicodeSearch); err != nil {
+		t.Fatal(err)
+	}
+	if !unicodeSearch {
+		externalRequest(t, server, "GET", path+"Key", "", "", 422)
+		return
+	}
+	page := decodeHTTP[api.Services](t, externalRequest(t, server, "GET", path+"Key", "", "", 200))
+	if len(page.Items) != 1 || page.NextCursor == nil {
+		t.Fatal(page)
+	}
+}
+
 func TestServicePages(t *testing.T) {
 	server, s := testServer(t)
 	const path = "/api/v1/services"
