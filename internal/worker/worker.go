@@ -38,6 +38,7 @@ type Executor struct {
 	unregisterLimits func()
 	sandbox          harness.Sandbox
 	driverRunID      uuid.UUID
+	graceCancel      context.CancelFunc
 	driver           harness.Driver
 	account          credentials.Sync
 	snapshot         harness.Snapshot
@@ -266,6 +267,10 @@ func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error
 	return diagnostic.With(err, fields)
 }
 func (e *Executor) closeDriver() {
+	if e.graceCancel != nil {
+		e.graceCancel()
+		e.graceCancel = nil
+	}
 	// OpenCode exports credentials over this stream. Final sync can
 	// reopen the console or export offline using the retained sandbox.
 	if _, ok := e.account.(*credentials.ConsoleSync); ok {
@@ -342,6 +347,8 @@ func (e *Executor) Run(ctx context.Context) {
 				delay = min(delay, time.Second)
 			}
 			if cancelling {
+				// Retry a failed retirement write even after the guest deadline.
+				delay = min(delay, time.Second)
 				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); started.Before(grace) {
 					deadline = grace
 				}
@@ -350,7 +357,7 @@ func (e *Executor) Run(ctx context.Context) {
 					delay = min(delay, remaining)
 					if err != nil {
 						// Leave time for a retry without spinning near expiry.
-						delay = min(delay, time.Second, max(50*time.Millisecond, remaining/2))
+						delay = min(delay, max(50*time.Millisecond, remaining/2))
 					}
 				}
 			} else if err == nil && run == nil && record.SandboxState == "deleting" && e.settleRetryAt.IsZero() {
@@ -389,10 +396,11 @@ func (e *Executor) retirementDeadline(run *store.RunRecord) (time.Time, bool) {
 // One budget covers guest I/O and any follow-up sandbox lookup in this tick.
 // The parent worker context stays available to commit retirement on expiry.
 type cancellationWindow struct {
-	ioCtx    context.Context
-	cancel   context.CancelFunc
-	deadline time.Time
-	runID    uuid.UUID
+	ioCtx             context.Context
+	streamOwnsContext bool
+	cancel            context.CancelFunc
+	deadline          time.Time
+	runID             uuid.UUID
 }
 
 func (e *Executor) checkCancellation(ctx context.Context, w *cancellationWindow, run *store.RunRecord) error {
@@ -408,6 +416,9 @@ func (e *Executor) checkCancellation(ctx context.Context, w *cancellationWindow,
 		// Reserve the rest of the window for process kill and recovery.
 		if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); now.Before(grace) {
 			deadline = grace
+		} else if remaining := deadline.Sub(now); remaining > 0 && e.sandbox != nil {
+			// A stalled guest must leave time for a fresh connection.
+			deadline = now.Add(min(remaining, 10*time.Second, max(100*time.Millisecond, remaining/3)))
 		}
 		w.ioCtx, w.cancel = context.WithTimeout(ctx, deadline.Sub(now))
 	}
@@ -418,7 +429,9 @@ func (e *Executor) Tick(ctx context.Context) (err error) {
 	w := cancellationWindow{ioCtx: ctx}
 	defer func() {
 		if w.cancel != nil {
-			w.cancel()
+			if !w.streamOwnsContext {
+				w.cancel()
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -505,6 +518,9 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	defer func() { err = e.bindFailure(err, record, run) }()
 	if err != nil {
 		return err
+	}
+	if e.graceCancel != nil && (run == nil || run.ID != e.driverRunID || run.AgentStatus != nil || run.CancelAttemptedAt == nil || !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace))) {
+		e.closeDriver()
 	}
 	if run == nil {
 		if !record.SlotReserved {
@@ -644,15 +660,17 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 		defer func() { _ = driver.Close() }()
 		return e.recoverDead(ctx, w.ioCtx, record, *run, driver)
 	}
-	// Streams opened under a tick-scoped deadline cannot be reused.
-	if w.cancel != nil && e.driver == nil {
-		defer e.closeDriver()
-	}
+	openingDuringGrace := w.cancel != nil && e.driver == nil
 	if err := e.ensureHarness(ctx, w.ioCtx, &record, run); err != nil {
 		return err
 	}
 	if e.driver == nil {
 		return nil
+	}
+	if openingDuringGrace {
+		// Codex needs a second read on the same stream to confirm an
+		// empty interruption. Its attachment still expires at grace.
+		e.graceCancel, w.streamOwnsContext = w.cancel, true
 	}
 	record, run, err = e.read(ctx)
 	if err != nil || run == nil {

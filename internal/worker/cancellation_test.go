@@ -613,8 +613,10 @@ func TestCancellationStreamKeepsGuestAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	tick(t, e)
-	if e.driver != nil || e.sandbox == nil || box.cancels != 1 {
-		t.Fatal("expected closed stream with active guest access")
+	first := e.driver
+	tick(t, e)
+	if first == nil || e.driver != first || e.sandbox == nil || box.cancels != 1 || box.attaches != 1 {
+		t.Fatal("expected one live attachment across grace reads", box.attaches, box.cancels)
 	}
 	e.Platform = &provisionRemote{remote: box, connectError: harness.ErrUncertain}
 	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
@@ -737,5 +739,64 @@ func TestCancellationClosesConsoleSyncWithDriver(t *testing.T) {
 	tick(t, e)
 	if box.pauses != 1 {
 		t.Fatal(box.pauses)
+	}
+}
+
+type blockedGuest struct{ *remote }
+
+func (b blockedGuest) Processes(ctx context.Context) ([]harness.Process, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestCancellationRefreshesBlockedGuest(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	_, run, err := s.Read(t.Context(), a.SessionID)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	end, _ := e.retirementDeadline(run)
+	start := time.Now()
+	e.clock = func() time.Time { return end.Add(-3*time.Second + time.Since(start)) }
+	e.sandbox = blockedGuest{box}
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	e.Run(ctx)
+	if box.resumes != 1 || len(box.killed) != 1 || box.pauses != 1 || box.deletes != 0 {
+		t.Fatal(box.resumes, box.killed, box.pauses, box.deletes)
+	}
+}
+
+func TestCancellationRetriesRetirement(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	e.clock = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	s.Settings.WorkerPoll = time.Minute
+	if _, err := s.Pool.Exec(t.Context(), `
+CREATE SEQUENCE retire_attempt;
+CREATE FUNCTION reject_first_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.sandbox_state='deleting' AND nextval('retire_attempt')=1 THEN
+   RAISE EXCEPTION 'fixture' USING ERRCODE='40001';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER reject_first_retirement BEFORE UPDATE ON sessions FOR EACH ROW EXECUTE FUNCTION reject_first_retirement();`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e.Run(ctx)
+	if ctx.Err() != nil || box.deletes != 1 {
+		t.Fatal(ctx.Err(), box.deletes)
 	}
 }
