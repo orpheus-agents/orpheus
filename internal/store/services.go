@@ -50,22 +50,6 @@ func serviceDetails(row db.Service, err error) (ServiceDetails, error) {
 	return ServiceDetails{Service: v, EnvNames: v.EnvNames(), CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}, nil
 }
 
-func (s *Store) Services(ctx context.Context) ([]config.Service, error) {
-	rows, err := db.New(s.Pool).ListServices(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]config.Service, 0, len(rows))
-	for _, r := range rows {
-		v, err := ServiceSettings(r)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, nil
-}
-
 func (s *Store) Service(ctx context.Context, id uuid.UUID) (ServiceDetails, error) {
 	return serviceDetails(db.New(s.Pool).GetService(ctx, id))
 }

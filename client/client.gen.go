@@ -2079,7 +2079,9 @@ type ServiceRef struct {
 
 // Services defines model for Services.
 type Services struct {
-	Items []Service `json:"items"`
+	Items      []Service `json:"items"`
+	NextCursor *string   `json:"next_cursor"`
+	PrevCursor *string   `json:"prev_cursor"`
 }
 
 // Session defines model for Session.
@@ -2345,6 +2347,17 @@ type ListAllRunsParams struct {
 
 // ListAllRunsParamsOrder defines parameters for ListAllRuns.
 type ListAllRunsParamsOrder string
+
+// GetServicesParams defines parameters for GetServices.
+type GetServicesParams struct {
+	// Code Match any of these exact codes. Repeat the parameter for multiple codes. Incompatible with search.
+	Code *[]string `form:"code,omitempty" json:"code,omitempty"`
+
+	// Search Literal case-insensitive substring of code, name or description. Incompatible with code.
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
 
 // ListSessionsParams defines parameters for ListSessions.
 type ListSessionsParams struct {
@@ -3405,10 +3418,10 @@ type ClientInterface interface {
 
 	// GetServices List configured services
 	//
-	// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
+	// Returns a page ordered by service code. Cursors are bound to the filters. No provider or credential lookups are performed.
 	//
 	// Corresponds with GET /api/v1/services (the `GetServices` operationId).
-	GetServices(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	GetServices(ctx context.Context, params *GetServicesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateServiceWithBody Create a service
 	//
@@ -4031,11 +4044,11 @@ func (c *Client) ListAllRuns(ctx context.Context, params *ListAllRunsParams, req
 
 // GetServices List configured services
 //
-// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
+// Returns a page ordered by service code. Cursors are bound to the filters. No provider or credential lookups are performed.
 //
 // Corresponds with GET /api/v1/services (the `GetServices` operationId).
-func (c *Client) GetServices(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewGetServicesRequest(c.Server)
+func (c *Client) GetServices(ctx context.Context, params *GetServicesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetServicesRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5606,7 +5619,7 @@ func NewListAllRunsRequest(server string, params *ListAllRunsParams) (*http.Requ
 }
 
 // NewGetServicesRequest constructs an http.Request for the GetServices method
-func NewGetServicesRequest(server string) (*http.Request, error) {
+func NewGetServicesRequest(server string, params *GetServicesParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -5622,6 +5635,69 @@ func NewGetServicesRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Code != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "code", *params.Code, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Search != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "search", *params.Search, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -7386,12 +7462,12 @@ type ClientWithResponsesInterface interface {
 
 	// GetServicesWithResponse List configured services
 	//
-	// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
+	// Returns a page ordered by service code. Cursors are bound to the filters. No provider or credential lookups are performed.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /api/v1/services (the `GetServices` operationId).
-	GetServicesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServicesHTTPResponse, error)
+	GetServicesWithResponse(ctx context.Context, params *GetServicesParams, reqEditors ...RequestEditorFn) (*GetServicesHTTPResponse, error)
 
 	// CreateServiceWithBodyWithResponse Create a service
 	//
@@ -8589,6 +8665,8 @@ type GetServicesHTTPResponse struct {
 	JSON200 *Services
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *ErrorResponse
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *ErrorResponse
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *ErrorResponse
 }
@@ -8601,6 +8679,11 @@ func (r GetServicesHTTPResponse) GetJSON200() *Services {
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
 func (r GetServicesHTTPResponse) GetJSON401() *ErrorResponse {
 	return r.JSON401
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r GetServicesHTTPResponse) GetJSON422() *ErrorResponse {
+	return r.JSON422
 }
 
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
@@ -10770,13 +10853,13 @@ func (c *ClientWithResponses) ListAllRunsWithResponse(ctx context.Context, param
 
 // GetServicesWithResponse List configured services
 //
-// Returns the complete catalog sorted by code from the database. No provider or credential lookups are performed.
+// Returns a page ordered by service code. Cursors are bound to the filters. No provider or credential lookups are performed.
 //
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /api/v1/services (the `GetServices` operationId).
-func (c *ClientWithResponses) GetServicesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetServicesHTTPResponse, error) {
-	rsp, err := c.GetServices(ctx, reqEditors...)
+func (c *ClientWithResponses) GetServicesWithResponse(ctx context.Context, params *GetServicesParams, reqEditors ...RequestEditorFn) (*GetServicesHTTPResponse, error) {
+	rsp, err := c.GetServices(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -11950,6 +12033,13 @@ func ParseGetServicesHTTPResponse(rsp *http.Response) (*GetServicesHTTPResponse,
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest ErrorResponse

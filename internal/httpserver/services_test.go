@@ -32,6 +32,6 @@ func TestServicesCatalog(t *testing.T) {
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal(w.Code, w.Body.String())
 		}
-		assertCatalogJSON(t, w.Body.Bytes(), `{"items":[]}`)
+		assertCatalogJSON(t, w.Body.Bytes(), `{"items":[],"next_cursor":null,"prev_cursor":null}`)
 	}
 }

@@ -98,7 +98,7 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 		return raw
 	}
 	t.Setenv("PASSWORD", "worker-value")
-	assertCatalogJSON(t, call("GET", path, "", 200), `{"items":[]}`)
+	assertCatalogJSON(t, call("GET", path, "", 200), `{"items":[],"next_cursor":null,"prev_cursor":null}`)
 	raw := strings.Replace(validBody, `"sandbox":{`, `"sandbox":{"services":["example"],`, 1)
 	raw = strings.Replace(raw, `"messages":`, `"services":["example"],"messages":`, 1)
 	admit := func() session.Acceptance {
@@ -174,5 +174,65 @@ func TestServiceCatalogLifecycle(t *testing.T) {
 	var orphans int
 	if err := s.Pool.QueryRow(ctx, "SELECT count(*) FROM secrets k WHERE NOT EXISTS (SELECT FROM llm_accounts WHERE api_key_secret_id=k.id)").Scan(&orphans); err != nil || orphans != 0 {
 		t.Fatal(orphans, err)
+	}
+}
+
+func TestServicePages(t *testing.T) {
+	server, s := testServer(t)
+	const path = "/api/v1/services"
+	if _, err := s.Pool.Exec(t.Context(), `INSERT INTO services (id,code,name,description,endpoint,delivery,environment,credentials)
+ SELECT gen_random_uuid(), 'svc-'||lpad(i::text,2,'0'), 'Report '||i, CASE WHEN i=52 THEN 'Last_%' ELSE 'Other' END,
+ 'https://example.org','direct','{"HOST":{"from":"endpoint"}}','{}' FROM generate_series(1,52) i`); err != nil {
+		t.Fatal(err)
+	}
+	get := func(q string) api.Services {
+		t.Helper()
+		return decodeHTTP[api.Services](t, externalRequest(t, server, "GET", path+q, "", "", 200))
+	}
+	first := get("")
+	if len(first.Items) != 50 || first.Items[0].Code != "svc-01" || first.PrevCursor != nil || first.NextCursor == nil {
+		t.Fatal(first)
+	}
+	next := "?cursor=" + *first.NextCursor
+	last := get(next)
+	if len(last.Items) != 2 || last.Items[0].Code != "svc-51" || last.NextCursor != nil || last.PrevCursor == nil {
+		t.Fatal(last)
+	}
+	if !reflect.DeepEqual(get("?cursor="+*last.PrevCursor), first) {
+		t.Fatal("backward page changed")
+	}
+	for _, q := range []string{"?search=LAST_%25", "?search=REPORT+52", "?search=SVC-52", "?code=absent&code=svc-52"} {
+		if p := get(q); len(p.Items) != 1 || p.Items[0].Code != "svc-52" || p.NextCursor != nil || p.PrevCursor != nil {
+			t.Fatal(q, p)
+		}
+	}
+	filtered := get("?code=svc-52&code=svc-01&limit=1")
+	if filtered.NextCursor == nil || filtered.Items[0].Code != "svc-01" {
+		t.Fatal(filtered)
+	}
+	if p := get("?code=svc-01&code=svc-52&cursor=" + *filtered.NextCursor); len(p.Items) != 1 || p.Items[0].Code != "svc-52" {
+		t.Fatal(p)
+	}
+	for _, q := range []string{"?search=+", "?code=svc-01&search=x", "?code=UP", "?code=ab&code=ab", "?limit=201", "?limit=0", "?limit=1&limit=2", "?cursor=bad", next + "&search=svc", "?cursor=" + *filtered.NextCursor} {
+		raw := externalRequest(t, server, "GET", path+q, "", "", 422)
+		if strings.Contains(q, "cursor=") && !strings.Contains(string(raw), "invalid_cursor") {
+			t.Fatal(string(raw))
+		}
+	}
+	if _, err := s.Pool.Exec(t.Context(), "DELETE FROM services WHERE code>'svc-50'"); err != nil {
+		t.Fatal(err)
+	}
+	empty := get(next)
+	if len(empty.Items) != 0 || empty.NextCursor != nil || empty.PrevCursor == nil {
+		t.Fatal(empty)
+	}
+	if p := get("?cursor=" + *empty.PrevCursor); !reflect.DeepEqual(p.Items, first.Items) {
+		t.Fatal(p)
+	}
+	if _, err := s.Pool.Exec(t.Context(), "DELETE FROM services WHERE code='svc-50'"); err != nil {
+		t.Fatal(err)
+	}
+	if p := get("?cursor=" + *empty.PrevCursor); len(p.Items) != 49 {
+		t.Fatal(p)
 	}
 }

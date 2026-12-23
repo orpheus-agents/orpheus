@@ -161,7 +161,7 @@ func Handler(s *store.Store, streams context.Context, metrics *HTTPMetrics) (htt
 					query := r.URL.Query()
 					for _, parameter := range route.Operation.Parameters {
 						p := parameter.Value
-						if p != nil && p.In == "query" && len(query[p.Name]) > 1 {
+						if p != nil && p.In == "query" && len(query[p.Name]) > 1 && !p.Schema.Value.Type.Is("array") {
 							problem := session.Problem(422, "validation_error", "Query parameters must occur once.")
 							problem.Problem.Details = []session.Detail{{Path: []any{"query", p.Name}, Code: "invalid_value"}}
 							writeError(w, problem)

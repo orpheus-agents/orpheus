@@ -16,6 +16,8 @@ import (
 
 var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
+func ValidServiceCode(code string) bool { return serviceCode.MatchString(code) }
+
 type DirectValue struct {
 	Literal *string
 	From    string

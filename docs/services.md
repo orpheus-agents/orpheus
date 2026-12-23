@@ -47,6 +47,16 @@ field names across endpoint, delivery and client variable changes. Supply a
 value for each new field. Removing a field deletes its secret. To switch
 to direct delivery, send `{"delivery":"direct","broker":null}`.
 
+## List services
+
+GET /api/v1/services returns up to 50 services by default in code order.
+Set `limit` from 1 to 200. Pass either non-null `next_cursor` or `prev_cursor` as `cursor`
+with the same filters. Restart from the first page when filters change.
+
+Use `?search=help` for a literal, case-insensitive substring in the code,
+name or description. Alternatively, use `?code=gitlab&code=helpdesk`
+to look up up to 50 distinct exact codes. Missing codes are omitted.
+
 ## Selections
 
 Pass code strings in `configuration.sandbox.services` for the agent and
