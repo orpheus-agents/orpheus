@@ -281,6 +281,7 @@ func (e *Executor) Disconnect() {
 func (e *Executor) Run(ctx context.Context) {
 	defer e.Disconnect()
 	for ctx.Err() == nil {
+		started := e.now()
 		err := e.Tick(ctx)
 		if err != nil {
 			if f, ok := errors.AsType[*harness.ExecutionError](err); ok {
@@ -308,9 +309,11 @@ func (e *Executor) Run(ctx context.Context) {
 				return
 			}
 			if deadline, ok := e.retirementDeadline(run); ok {
-				delay = min(delay, deadline.Sub(e.now()))
-				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace).Sub(e.now()); grace > 0 {
-					delay = min(delay, grace)
+				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); started.Before(grace) {
+					deadline = grace
+				}
+				if started.Before(deadline) {
+					delay = min(delay, deadline.Sub(e.now()))
 				}
 			} else if err == nil && run == nil && record.SandboxState == "deleting" && e.settleRetryAt.IsZero() {
 				// Send the queued deletion immediately, even with a long poll.
@@ -351,7 +354,12 @@ func (e *Executor) checkCancellation(ctx context.Context, w *cancellationWindow,
 	}
 	if deadline, ok := e.retirementDeadline(run); ok {
 		w.deadline, w.runID = deadline, run.ID
-		w.ioCtx, w.cancel = context.WithTimeout(ctx, deadline.Sub(e.now()))
+		now := e.now()
+		// Reserve the rest of the window for process kill and recovery.
+		if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); now.Before(grace) {
+			deadline = grace
+		}
+		w.ioCtx, w.cancel = context.WithTimeout(ctx, deadline.Sub(now))
 	}
 	return nil
 }
@@ -360,10 +368,17 @@ func (e *Executor) Tick(ctx context.Context) (err error) {
 	w := cancellationWindow{ioCtx: ctx}
 	defer func() {
 		if w.cancel != nil {
-			expired := w.ioCtx.Err() != nil || !e.now().Before(w.deadline)
 			w.cancel()
-			if ctx.Err() == nil && expired {
+			if ctx.Err() != nil {
+				return
+			}
+			if !e.now().Before(w.deadline) {
 				err = e.retireSandbox(ctx, w.runID)
+				return
+			}
+			// Failure to attach does not prove that the agent stopped.
+			if failure, ok := errors.AsType[*harness.ExecutionError](err); ok && failure.Code != "sandbox_lost" && failure.Code != "context_lost" {
+				err = diagnostic.With(harness.ErrUncertain, diagnostic.Capture(err))
 			}
 		}
 	}()
@@ -603,13 +618,19 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
-	if run.CancelRequestedAt != nil {
-		err = e.cancelRun(w.ioCtx, record, *run)
-	} else {
-		err = e.send(ctx, record, *run)
+	if run.CancelRequestedAt == nil {
+		if err := e.send(ctx, record, run); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
+	// The locked dispatch check can be the first to observe cancellation.
+	if run.CancelRequestedAt != nil && run.ExecutionStartedAt != nil {
+		if err := e.checkCancellation(ctx, w, run); err != nil {
+			return err
+		}
+		if err := e.cancelRun(w.ioCtx, record, *run); err != nil {
+			return err
+		}
 	}
 	if e.account != nil {
 		e.account.Sync(w.ioCtx, false)

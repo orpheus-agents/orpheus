@@ -150,7 +150,7 @@ func TestTokenBudgetBeforePreparationAndDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			if dispatch {
-				if err := e.send(t.Context(), old, *run); err != nil {
+				if err := e.send(t.Context(), old, run); err != nil {
 					t.Fatal(err)
 				}
 			}

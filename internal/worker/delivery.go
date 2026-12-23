@@ -17,7 +17,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
-func (e *Executor) send(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
+func (e *Executor) send(ctx context.Context, record store.SessionRecord, run *store.RunRecord) error {
 	messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
 	if err != nil {
 		return err
@@ -101,14 +101,15 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		if err != nil {
 			return err
 		}
-		if current.CancelRequestedAt != nil || current.Status.Terminal() {
+		*run = current
+		if run.CancelRequestedAt != nil || run.Status.Terminal() {
 			return nil
 		}
-		if current.DeadlineAt != nil && !e.now().Before(*current.DeadlineAt) {
-			return e.recordCancellation(ctx, tx, r, &current)
+		if run.DeadlineAt != nil && !e.now().Before(*run.DeadlineAt) {
+			return e.recordCancellation(ctx, tx, r, run)
 		}
 		if store.BudgetExhausted(*r) {
-			return store.EnforceTokenBudget(ctx, tx, r, &current)
+			return store.EnforceTokenBudget(ctx, tx, r, run)
 		}
 		for _, input := range batch {
 			m, err := store.GetMessage(ctx, tx, input.ID)
@@ -120,16 +121,15 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 				return err
 			}
 		}
-		if kind == "start" && current.ExecutionStartedAt == nil {
+		if kind == "start" && run.ExecutionStartedAt == nil {
 			now := time.Now().UTC()
-			current.ExecutionStartedAt = &now
-			current.DeadlineAt = new(now.Add(time.Duration(record.Configuration.Public.Limits.RunTimeoutSeconds) * time.Second))
-			current.Phase = new("agent")
-			if err := store.PublishRun(ctx, tx, r, &current); err != nil {
+			run.ExecutionStartedAt = &now
+			run.DeadlineAt = new(now.Add(time.Duration(record.Configuration.Public.Limits.RunTimeoutSeconds) * time.Second))
+			run.Phase = new("agent")
+			if err := store.PublishRun(ctx, tx, r, run); err != nil {
 				return err
 			}
 		}
-		run = current
 		send = true
 		return nil
 	})
@@ -155,7 +155,7 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		result, deliveryErr = e.invoke(ctx, o, nil, dispatch)
 	}
 	if deliveryErr != nil {
-		deliveryErr = e.bindFailure(deliveryErr, record, &run)
+		deliveryErr = e.bindFailure(deliveryErr, record, run)
 		fields := diagnostic.Capture(deliveryErr)
 		problem := (*session.Error)(nil)
 		status := "uncertain"

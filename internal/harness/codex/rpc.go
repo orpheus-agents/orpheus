@@ -55,7 +55,7 @@ type RPC struct {
 	stream          harness.Stream
 	cancel          context.CancelFunc
 	done            chan struct{}
-	writeMu         sync.Mutex
+	writing         chan struct{}
 	mu              sync.Mutex
 	pending         map[string]chan rpcMessage
 	notifications   []notification
@@ -72,7 +72,7 @@ type RPC struct {
 }
 
 func NewRPC(s harness.Sandbox, timeout time.Duration, redactor *diagnostic.Redactor) *RPC {
-	return &RPC{sandbox: s, timeout: timeout, pending: map[string]chan rpcMessage{}, limitsChanged: make(chan struct{}, 1), redactor: redactor}
+	return &RPC{sandbox: s, timeout: timeout, writing: make(chan struct{}, 1), pending: map[string]chan rpcMessage{}, limitsChanged: make(chan struct{}, 1), redactor: redactor}
 }
 func (r *RPC) Launch(ctx context.Context, command string, env map[string]string, cwd string) (int, error) {
 	values := make([]string, 0, len(env))
@@ -177,6 +177,8 @@ func (r *RPC) receive(ctx context.Context, line []byte) {
 	}
 	if message.Method != "" {
 		if message.ID != nil {
+			ctx, cancel := context.WithTimeout(ctx, r.timeout)
+			defer cancel()
 			_ = r.write(ctx, struct {
 				ID    json.RawMessage `json:"id"`
 				Error struct {
@@ -284,8 +286,15 @@ func (r *RPC) write(ctx context.Context, v any) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	r.writeMu.Lock()
-	defer r.writeMu.Unlock()
+	select {
+	case r.writing <- struct{}{}:
+		defer func() { <-r.writing }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r.stream == nil {
 		return harness.ErrUncertain
 	}

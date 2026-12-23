@@ -174,7 +174,7 @@ func (d cancellationDriver) Interrupt(ctx context.Context, thread, turn string) 
 }
 
 func TestCancellationDuringAgentIO(t *testing.T) {
-	for _, phase := range []string{"before_reconnect", "during_reconnect", "during_snapshot"} {
+	for _, phase := range []string{"before_reconnect", "during_reconnect", "during_snapshot", "dispatch"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
 			s, box, a, e := setup(t)
@@ -201,6 +201,15 @@ func TestCancellationDuringAgentIO(t *testing.T) {
 				e.Platform = &provisionRemote{remote: box, afterConnect: expire}
 			case "during_snapshot":
 				driver.onSnapshot = expire
+			case "dispatch":
+				s.Settings.WorkerPoll = time.Minute
+				driver.onSnapshot = func() {
+					e.clock = func() time.Time {
+						before := now
+						expire()
+						return before
+					}
+				}
 			}
 			tick(t, e)
 			v, err := s.Run(ctx, a.SessionID, a.RunID)
@@ -274,5 +283,72 @@ func TestCancellationExpiresDuringIO(t *testing.T) {
 				t.Fatal(view, err)
 			}
 		})
+	}
+}
+
+type stalledSnapshot struct {
+	*fakeDriver
+	advance func(time.Duration)
+}
+
+func (d stalledSnapshot) Snapshot(ctx context.Context, _ string, _ *string, _ int64) (harness.Snapshot, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return harness.Snapshot{}, errors.New("unbounded snapshot")
+	}
+	d.advance(time.Until(deadline))
+	return harness.Snapshot{}, context.DeadlineExceeded
+}
+
+func TestGraceLeavesTimeForProcessKill(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	e.clock = func() time.Time { return now }
+	e.driver = stalledSnapshot{&fakeDriver{r: box}, func(d time.Duration) {
+		if d > s.Settings.CancelGrace {
+			t.Fatal("snapshot consumed kill budget", d)
+		}
+		now = now.Add(d + time.Second)
+	}}
+	if err := e.Tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	e.Disconnect()
+	tick(t, e)
+	tick(t, e)
+	view, err := s.Session(t.Context(), a.SessionID)
+	if err != nil || view.Status != session.Cancelled || view.Sandbox.State != "paused" || len(box.killed) != 1 || box.deletes != 0 {
+		t.Fatal(view, box.killed, box.deletes, err)
+	}
+}
+
+func TestCancellationSurvivesAttachmentError(t *testing.T) {
+	s, box, a, e := setupHooks(t, true, false)
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	e.Disconnect()
+	cleanupAccount(t, s, a, new("/home/template/.codex"))
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	e.NewAccount = func(context.Context, harness.Sandbox, string, session.Credentials) (credentials.Sync, error) {
+		return nil, errors.New("cannot initialize account")
+	}
+	err := e.Tick(t.Context())
+	if _, fatal := errors.AsType[*harness.ExecutionError](err); fatal || !errors.Is(err, harness.ErrUncertain) {
+		t.Fatal(err)
+	}
+	view, err := s.Run(t.Context(), a.SessionID, a.RunID)
+	if err != nil || view.Status != session.Cancelling || view.AgentStatus != nil || view.Hooks[2].Status != "pending" {
+		t.Fatal(view, err)
+	}
+	e.clock = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	tick(t, e)
+	tick(t, e)
+	if box.deletes != 1 {
+		t.Fatal(box.deletes)
 	}
 }
