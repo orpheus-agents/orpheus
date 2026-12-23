@@ -116,7 +116,7 @@ func matching(processes []harness.Process, pid *int, launch *uuid.UUID) *harness
 func launchMatches(processes []harness.Process, id uuid.UUID) []harness.Process {
 	return slices.DeleteFunc(slices.Clone(processes), func(p harness.Process) bool { return p.Env["ORPHEUS_LAUNCH_ID"] != id.String() })
 }
-func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecord, run *store.RunRecord) error {
+func (e *Executor) ensureHarness(workerCtx, ctx context.Context, record *store.SessionRecord, run *store.RunRecord) error {
 	cfg := record.Configuration
 	source, err := e.Store.SessionCredentials(ctx, *record)
 	if err != nil {
@@ -222,7 +222,7 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 		}
 	}()
 	if process == nil && run.ExecutionStartedAt != nil {
-		return e.recoverDead(ctx, ctx, *record, *run, driver)
+		return e.recoverDead(workerCtx, ctx, *record, *run, driver)
 	}
 	if e.account == nil && source.Mode == "account" {
 		if record.HarnessHome == nil {
@@ -418,19 +418,27 @@ func (e *Executor) rememberProcessEnvironment(process harness.Process) {
 	}
 	e.redactor.Add(values...)
 }
+
+func (e *Executor) processStopped(ctx context.Context, q db.DBTX, rid uuid.UUID) (bool, error) {
+	op, err := db.New(q).FindOperation(ctx, db.FindOperationParams{SessionID: e.ID, RunID: &rid, Kind: "process_stopped"})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return op.Status == "confirmed", err
+}
+
 func (e *Executor) recoverDead(ctx, ioCtx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
 	// Process absence is independent of history recovery. Persist it before
 	// reading guest files so a retry or restart cannot turn it into deletion.
-	if run.CancelRequestedAt != nil && run.StopMethod == nil {
-		if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-			current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-			if err != nil {
+	if run.CancelRequestedAt != nil {
+		op, err := e.operation(ctx, "process_stopped", &run.ID, nil, nil)
+		if err != nil {
+			return err
+		}
+		if op.Status != "confirmed" {
+			if err := e.opStatus(ctx, op.ID, "confirmed", nil); err != nil {
 				return err
 			}
-			current.StopMethod = new("forced")
-			return store.PublishRun(ctx, tx, r, &current)
-		}); err != nil {
-			return err
 		}
 	}
 	// An unconfirmed batched injection cannot be reused even if its native

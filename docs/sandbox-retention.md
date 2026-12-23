@@ -32,7 +32,8 @@ worker checks for a concurrent cancellation under the session lock before
 recording an execution failure. During cancellation, the worker continues
 to process termination even if it cannot open the account or read live history.
 When the turn is known, the worker sends the interrupt before refreshing
-history. After confirming process absence it records `forced` and retries
+history. The worker journals process absence separately from the outcome.
+A recovered completed turn has no cancellation method. The worker retries
 transient history errors within the remaining time without opening the account.
 Conflicting history or an expired recovery window blocks continuation but
 preserves the reusable sandbox. Final account sync remains part of cleanup.

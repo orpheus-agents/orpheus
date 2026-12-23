@@ -401,9 +401,17 @@ func (e *Executor) Tick(ctx context.Context) (err error) {
 		return err
 	}
 	if errors.Is(err, harness.ErrNotFound) {
-		r, _, readErr := e.read(ctx)
+		r, active, readErr := e.read(ctx)
 		if readErr != nil {
 			return readErr
+		}
+		if active != nil {
+			if checkErr := e.checkCancellation(ctx, &w, active); checkErr != nil {
+				return checkErr
+			}
+			if w.ioCtx.Err() != nil {
+				return w.ioCtx.Err()
+			}
 		}
 		if r.SandboxID == nil {
 			return harness.FailureCause("environment_unavailable", "Sandbox template is unavailable.", err)
@@ -576,9 +584,16 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
-	if run.StopMethod != nil || (run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace))) {
-		if run.StopMethod == nil {
-			if err := e.forceStop(w.ioCtx, record, *run); err != nil {
+	stopped := false
+	if run.CancelAttemptedAt != nil {
+		stopped, err = e.processStopped(ctx, e.Store.Pool, run.ID)
+		if err != nil {
+			return err
+		}
+	}
+	if stopped || (run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace))) {
+		if !stopped {
+			if err := e.forceStop(ctx, w.ioCtx, record, *run); err != nil {
 				return err
 			}
 		}
@@ -591,7 +606,7 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	if w.cancel != nil && e.driver == nil {
 		defer e.Disconnect()
 	}
-	if err := e.ensureHarness(w.ioCtx, &record, run); err != nil {
+	if err := e.ensureHarness(ctx, w.ioCtx, &record, run); err != nil {
 		return err
 	}
 	if e.driver == nil {

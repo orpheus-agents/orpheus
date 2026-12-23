@@ -277,7 +277,11 @@ func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
 		if run.Status != session.Cancelling || run.AgentStatus != nil || r.SandboxID == nil {
 			return nil
 		}
-		if run.StopMethod != nil {
+		stopped, err := e.processStopped(ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		if stopped {
 			return cancelWithoutHistory(ctx, tx, r, &run, "The stopped agent's history could not be recovered in time.")
 		}
 		params, err := json.Marshal(*r.SandboxID)
@@ -343,7 +347,7 @@ func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, ru
 	}
 	return e.opStatus(ctx, o.ID, "confirmed", nil)
 }
-func (e *Executor) forceStop(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
+func (e *Executor) forceStop(workerCtx, ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
 	processes, err := e.sandbox.Processes(ctx)
 	if err != nil {
 		return err
@@ -367,7 +371,7 @@ func (e *Executor) forceStop(ctx context.Context, record store.SessionRecord, ru
 		if matching(processes, record.ProcessID, record.LaunchID) != nil {
 			return harness.ErrUncertain
 		}
-		if err := e.opStatus(ctx, o.ID, "confirmed", nil); err != nil {
+		if err := e.opStatus(workerCtx, o.ID, "confirmed", nil); err != nil {
 			return err
 		}
 	}

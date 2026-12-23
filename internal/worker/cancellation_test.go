@@ -237,8 +237,7 @@ func (b *missingThenStalled) Info(ctx context.Context, _ string) (string, error)
 func TestCancellationExpiresDuringIO(t *testing.T) {
 	for _, phase := range []string{"lookup", "credentials", "poll"} {
 		t.Run(phase, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
+			ctx := t.Context()
 			s, box, a, e := setupHooks(t, true, false)
 			tickUntil(t, e, func() bool { return box.starts == 1 })
 			e.Disconnect()
@@ -267,13 +266,15 @@ func TestCancellationExpiresDuringIO(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			watchdog, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
 			if phase == "poll" {
-				e.Run(ctx)
+				e.Run(watchdog)
 				if box.resumes != 1 || box.deletes != 1 {
 					t.Fatal(box.resumes, box.deletes)
 				}
-			} else {
-				tick(t, e)
+			} else if err := e.Tick(watchdog); err != nil {
+				t.Fatal(err)
 			}
 			if phase == "lookup" && stalled.lookups != 2 {
 				t.Fatal(stalled.lookups)
@@ -428,7 +429,7 @@ func TestConfirmedStopSurvivesHistoryRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				v, err := s.Run(ctx, a.SessionID, a.RunID)
-				if err != nil || v.Status != session.Cancelling || v.StopMethod == nil || *v.StopMethod != "forced" {
+				if err != nil || v.Status != session.Cancelling || v.StopMethod != nil {
 					t.Fatal(v, err)
 				}
 				e.Disconnect()
@@ -455,5 +456,79 @@ func TestConfirmedStopSurvivesHistoryRecovery(t *testing.T) {
 				t.Fatal(messages, err)
 			}
 		})
+	}
+}
+
+func TestNaturallyCompletedTurnDuringCancellation(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	e.Disconnect()
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	complete(box)
+	box.processes = nil
+	tick(t, e)
+	v, err := s.Run(t.Context(), a.SessionID, a.RunID)
+	if err != nil || v.Status != session.Completed || v.StopMethod != nil || len(box.killed) != 0 || box.cancels != 0 {
+		t.Fatal(v, err)
+	}
+}
+
+type cancelOnLookup struct {
+	*remote
+	onLookup func(context.Context)
+}
+
+func (b cancelOnLookup) Info(ctx context.Context, _ string) (string, error) {
+	b.onLookup(ctx)
+	return "", harness.ErrNotFound
+}
+
+func TestCancellationDuringMissingSandboxLookup(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	e.Disconnect()
+	calls := 0
+	e.Platform = cancelOnLookup{box, func(ctx context.Context) {
+		calls++
+		if calls == 1 {
+			if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		_, run, err := s.Read(ctx, a.SessionID)
+		if _, ok := ctx.Deadline(); !ok || err != nil || run == nil || run.CancelAttemptedAt == nil {
+			t.Fatal("lookup without cancellation window", run, err)
+		}
+	}}
+	if err := e.Tick(t.Context()); err == nil || calls != 2 {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestConfirmedKillAtRetirementDeadline(t *testing.T) {
+	s, box, a, e := setupHooks(t, true, false)
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	_, run, err := s.Read(t.Context(), a.SessionID)
+	if err != nil || run == nil || run.CancelAttemptedAt == nil {
+		t.Fatal(err)
+	}
+	now := run.CancelAttemptedAt.Add(119 * time.Second)
+	e.clock = func() time.Time { return now }
+	box.onKill = func() {
+		box.onProcesses = func() {
+			now = now.Add(2 * time.Second)
+		}
+	}
+	tick(t, e)
+	v, err := s.Run(t.Context(), a.SessionID, a.RunID)
+	if err != nil || v.Status != session.Finalizing || v.AgentStatus == nil || *v.AgentStatus != session.Cancelled || box.deletes != 0 {
+		t.Fatal(v, err)
 	}
 }
