@@ -284,7 +284,7 @@ func (q *Queries) LatestAttempt(ctx context.Context, arg LatestAttemptParams) (O
 	return i, err
 }
 
-const openSandboxCreate = `-- name: OpenSandboxCreate :one
+const openSandboxCreates = `-- name: OpenSandboxCreates :many
 SELECT o.id, o.session_id, o.run_id, o.message_id, o.kind, o.status, o.parameters, o.result, o.attempted_at, o.created_at, o.deadline_at, o.next_check_at, o.check_attempts, o.first_error, o.abandoned_at FROM operations o
 WHERE o.session_id = $1 AND o.kind = 'sandbox_create'
   AND o.status IN ('sending','uncertain','confirmed')
@@ -294,30 +294,43 @@ WHERE o.session_id = $1 AND o.kind = 'sandbox_create'
       AND d.kind = 'sandbox_delete' AND d.status = 'confirmed'
       AND d.parameters->>'create_operation_id' = o.id::text
       AND d.parameters->>'sandbox_id' = o.result->>'sandbox_id')
-ORDER BY o.created_at DESC LIMIT 1
+ORDER BY o.created_at DESC LIMIT 2
 `
 
-func (q *Queries) OpenSandboxCreate(ctx context.Context, sessionID uuid.UUID) (Operation, error) {
-	row := q.db.QueryRow(ctx, openSandboxCreate, sessionID)
-	var i Operation
-	err := row.Scan(
-		&i.ID,
-		&i.SessionID,
-		&i.RunID,
-		&i.MessageID,
-		&i.Kind,
-		&i.Status,
-		&i.Parameters,
-		&i.Result,
-		&i.AttemptedAt,
-		&i.CreatedAt,
-		&i.DeadlineAt,
-		&i.NextCheckAt,
-		&i.CheckAttempts,
-		&i.FirstError,
-		&i.AbandonedAt,
-	)
-	return i, err
+func (q *Queries) OpenSandboxCreates(ctx context.Context, sessionID uuid.UUID) ([]Operation, error) {
+	rows, err := q.db.Query(ctx, openSandboxCreates, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Operation{}
+	for rows.Next() {
+		var i Operation
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.RunID,
+			&i.MessageID,
+			&i.Kind,
+			&i.Status,
+			&i.Parameters,
+			&i.Result,
+			&i.AttemptedAt,
+			&i.CreatedAt,
+			&i.DeadlineAt,
+			&i.NextCheckAt,
+			&i.CheckAttempts,
+			&i.FirstError,
+			&i.AbandonedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const previousExecutedRun = `-- name: PreviousExecutedRun :one

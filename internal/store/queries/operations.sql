@@ -79,7 +79,7 @@ WHERE session_id = $1 AND number<$2 AND (execution_started_at IS NOT NULL OR err
 ORDER BY number DESC
 LIMIT 1;
 
--- name: OpenSandboxCreate :one
+-- name: OpenSandboxCreates :many
 SELECT o.* FROM operations o
 WHERE o.session_id = $1 AND o.kind = 'sandbox_create'
   AND o.status IN ('sending','uncertain','confirmed')
@@ -89,7 +89,7 @@ WHERE o.session_id = $1 AND o.kind = 'sandbox_create'
       AND d.kind = 'sandbox_delete' AND d.status = 'confirmed'
       AND d.parameters->>'create_operation_id' = o.id::text
       AND d.parameters->>'sandbox_id' = o.result->>'sandbox_id')
-ORDER BY o.created_at DESC LIMIT 1;
+ORDER BY o.created_at DESC LIMIT 2;
 
 -- name: CurrentSandboxCreate :one
 SELECT o.* FROM operations o JOIN runs r ON r.session_id = o.session_id

@@ -59,12 +59,13 @@ attempts. Cancellation during this stage completes locally even if AgentBox is
 unreachable; an expired attempt fails with `sandbox_provision_timeout`.
 
 Orpheus never automatically repeats a Create with an unknown outcome. It searches
-using the original operation metadata with persisted backoff. A cancelled or
-expired attempt cannot start agent work: a late sandbox is deleted directly,
-including for reusable sessions. The session remains unavailable, with its
-capacity slot reserved until deletion is confirmed. An empty search is not proof
-of absence, so an unresolved resource can retain a slot indefinitely. Existing
-run results remain readable; `sandbox.error` reports pending cleanup or conflicts.
+using the original operation metadata with persisted backoff. After cancellation
+or timeout, the worker releases the slot on the first complete empty search
+started at or after the original deadline. Failed or partial searches retry.
+A sandbox that appears later may remain unclaimed in AgentBox. If the worker
+finds a sandbox, it retains the slot until deletion or absence is confirmed.
+Conflicts require investigation. The session stays unavailable and existing
+run results remain readable.
 
 On upgrade, old cancelling creations complete as cancelled and expired creations
 fail on the first local pass. After acquiring execution ownership, the worker
