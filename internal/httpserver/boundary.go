@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -158,10 +159,19 @@ func Handler(s *store.Store, streams context.Context, metrics *HTTPMetrics) (htt
 					}
 				}
 				if routeErr == nil {
-					query := r.URL.Query()
+					query, queryErr := url.ParseQuery(r.URL.RawQuery)
+					if queryErr != nil && route.Operation.OperationID == "GetServices" {
+						problem := session.Problem(422, "validation_error", "Malformed service query.")
+						problem.Problem.Details = []session.Detail{{Path: []any{"query"}, Code: "invalid_value"}}
+						writeError(w, problem)
+						return
+					}
 					for _, parameter := range route.Operation.Parameters {
 						p := parameter.Value
-						if p != nil && p.In == "query" && len(query[p.Name]) > 1 {
+						if p == nil || p.In != "query" || len(query[p.Name]) < 2 {
+							continue
+						}
+						if !p.Schema.Value.Type.Is("array") || p.Explode == nil || !*p.Explode {
 							problem := session.Problem(422, "validation_error", "Query parameters must occur once.")
 							problem.Problem.Details = []session.Detail{{Path: []any{"query", p.Name}, Code: "invalid_value"}}
 							writeError(w, problem)

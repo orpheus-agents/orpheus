@@ -1,5 +1,24 @@
 -- name: ListServices :many
-SELECT * FROM services ORDER BY code;
+SELECT * FROM services
+WHERE (COALESCE(cardinality(sqlc.arg(codes)::text[]), 0) = 0 OR code = ANY(sqlc.arg(codes)::text[]))
+  AND (sqlc.arg(search)::text = '' OR strpos(translate(code, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0
+       OR strpos(translate(name, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0 OR strpos(translate(description, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0)
+  AND ((NOT sqlc.arg(backward)::boolean AND code > sqlc.arg(anchor)::text)
+       OR (sqlc.arg(backward)::boolean AND code < sqlc.arg(anchor)::text)
+       OR (sqlc.arg(inclusive)::boolean AND code = sqlc.arg(anchor)::text))
+ORDER BY CASE WHEN sqlc.arg(backward)::boolean THEN code END DESC, code
+LIMIT sqlc.arg(page_limit);
+
+-- name: ServicePageBoundary :one
+SELECT EXISTS (
+    SELECT 1 FROM services
+    WHERE (COALESCE(cardinality(sqlc.arg(codes)::text[]), 0) = 0 OR code = ANY(sqlc.arg(codes)::text[]))
+      AND (sqlc.arg(search)::text = '' OR strpos(translate(code, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0
+           OR strpos(translate(name, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0 OR strpos(translate(description, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0)
+      AND ((NOT sqlc.arg(backward)::boolean AND code > sqlc.arg(anchor)::text)
+           OR (sqlc.arg(backward)::boolean AND code < sqlc.arg(anchor)::text)
+           OR (sqlc.arg(inclusive)::boolean AND code = sqlc.arg(anchor)::text))
+) AS available;
 
 -- name: GetService :one
 SELECT * FROM services WHERE id = $1;

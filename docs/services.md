@@ -47,6 +47,20 @@ field names across endpoint, delivery and client variable changes. Supply a
 value for each new field. Removing a field deletes its secret. To switch
 to direct delivery, send `{"delivery":"direct","broker":null}`.
 
+## List services
+
+GET /api/v1/services returns up to 50 services by default in code order.
+Set `limit` from 1 to 200. Pass either non-null `next_cursor` or `prev_cursor` as `cursor`
+with the same filters. Restart from the first page when filters change.
+
+Use `?search=help` for a literal, case-insensitive substring in the code,
+name or description. Include at least one non-whitespace character.
+Use UTF-8 for both the PostgreSQL database and client connection for Unicode
+simple case folding. For example, `Straße` matches `STRAẞE` but not `STRASSE`.
+With other encodings, use ASCII search terms. Other terms return 422.
+Alternatively, use `?code=gitlab&code=helpdesk`
+to look up up to 50 distinct exact codes. Missing codes are omitted.
+
 ## Selections
 
 Pass code strings in `configuration.sandbox.services` for the agent and
@@ -98,8 +112,10 @@ writes by older versions. Migration 44 moves selections and converts events.
 3. Start only the updated API with the credential store TOML and the keys
    described above. Keep admission closed to clients.
 4. Create the required services through the API. Migration 44 preserves
-   selection codes but leaves the catalog empty. Verify the codes with
-   `GET /api/v1/services` before workers pick up queued runs.
+   selection codes but leaves the catalog empty. Before workers pick up
+   queued runs, check groups of up to 50 distinct codes using
+   `GET /api/v1/services?code=gitlab&code=grafana&limit=50`. Compare the
+   codes in `items` with each requested group. Create any missing services.
 5. Start the broker if used, then the workers. Resume incoming work.
 
 To downgrade, stop all three processes. With an empty catalog, run

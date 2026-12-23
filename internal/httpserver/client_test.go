@@ -37,7 +37,7 @@ func TestGeneratedClientAgainstServer(t *testing.T) {
 	matches := func(refs []client.ServiceRef) bool {
 		return len(refs) == 1 && refs[0].Code == "registry" && refs[0].ID != nil && *refs[0].ID == registered.JSON201.ID
 	}
-	catalog, err := c.GetServicesWithResponse(t.Context())
+	catalog, err := c.GetServicesWithResponse(t.Context(), &client.GetServicesParams{Code: &[]string{"missing", "registry"}})
 	if err != nil || catalog.JSON200 == nil || len(catalog.JSON200.Items) != 1 || !slices.Equal(catalog.JSON200.Items[0].EnvNames, []string{"REGISTRY_TOKEN", "URL"}) {
 		t.Fatal(catalog, err)
 	}
