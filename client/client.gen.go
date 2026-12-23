@@ -2353,7 +2353,7 @@ type GetServicesParams struct {
 	// Code Match any of these exact codes. Repeat the parameter for multiple codes. Incompatible with search.
 	Code *[]string `form:"code,omitempty" json:"code,omitempty"`
 
-	// Search Literal case-insensitive substring of code, name or description. Include at least one non-whitespace character. Non-ASCII search requires UTF-8 database and client encodings. Incompatible with code.
+	// Search Literal substring of code, name or description using simple Unicode case folding. Straße matches STRAẞE but not STRASSE. Include at least one non-whitespace character. Non-ASCII search requires UTF-8 database and client encodings. Incompatible with code.
 	Search *string `form:"search,omitempty" json:"search,omitempty"`
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`

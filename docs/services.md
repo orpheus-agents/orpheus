@@ -56,7 +56,8 @@ with the same filters. Restart from the first page when filters change.
 Use `?search=help` for a literal, case-insensitive substring in the code,
 name or description. Include at least one non-whitespace character.
 Use UTF-8 for both the PostgreSQL database and client connection for Unicode
-case matching. With other encodings, use ASCII search terms. Other terms return 422.
+simple case folding. For example, `Straße` matches `STRAẞE` but not `STRASSE`.
+With other encodings, use ASCII search terms. Other terms return 422.
 Alternatively, use `?code=gitlab&code=helpdesk`
 to look up up to 50 distinct exact codes. Missing codes are omitted.
 
