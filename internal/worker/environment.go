@@ -69,6 +69,10 @@ func (e *Executor) ensureSandbox(ctx context.Context, record *store.SessionRecor
 			return err
 		}
 	case e.timeoutRunID != run.ID || !time.Now().Before(e.timeoutRenewAt):
+		// Do not block a stop on lease renewal when the guest is attached.
+		if end, ok := e.retirementDeadline(run); ok && end.Sub(e.now()) <= 2*time.Minute {
+			return nil
+		}
 		if err := e.sandbox.SetTimeout(ctx, sandboxLeaseTimeout); err != nil {
 			return err
 		}
@@ -222,6 +226,17 @@ func (e *Executor) ensureHarness(workerCtx, ctx context.Context, record *store.S
 		}
 	}()
 	if process == nil && run.ExecutionStartedAt != nil {
+		if run.CancelRequestedAt != nil {
+			op, err := e.operation(workerCtx, "process_stopped", &run.ID, nil, nil)
+			if err != nil {
+				return err
+			}
+			if op.Status != "confirmed" {
+				if err := e.opStatus(workerCtx, op.ID, "confirmed", nil); err != nil {
+					return err
+				}
+			}
+		}
 		return e.recoverDead(workerCtx, ctx, *record, *run, driver)
 	}
 	if e.account == nil && source.Mode == "account" {
@@ -428,36 +443,6 @@ func (e *Executor) processStopped(ctx context.Context, q db.DBTX, rid uuid.UUID)
 }
 
 func (e *Executor) recoverDead(ctx, ioCtx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
-	// Process absence is independent of history recovery. Persist it before
-	// reading guest files so a retry or restart cannot turn it into deletion.
-	if run.CancelRequestedAt != nil {
-		op, err := e.operation(ctx, "process_stopped", &run.ID, nil, nil)
-		if err != nil {
-			return err
-		}
-		if op.Status != "confirmed" {
-			if err := e.opStatus(ctx, op.ID, "confirmed", nil); err != nil {
-				return err
-			}
-		}
-	}
-	// An unconfirmed batched injection cannot be reused even if its native
-	// history is readable. We have already verified process absence.
-	if run.CancelRequestedAt != nil && record.Configuration.Harness != "opencode" && run.NativeTurnID == nil {
-		messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
-		if err != nil {
-			return err
-		}
-		initialInputs := 0
-		for _, message := range messages {
-			if message.Role == "user" && message.DeliveryNumber != nil {
-				initialInputs++
-			}
-		}
-		if initialInputs > 1 {
-			return e.cancelWithoutHistory(ctx, run.ID, "The batched start outcome could not be confirmed before cancellation.")
-		}
-	}
 	snapshot, err := driver.Recover(ioCtx, record.ThreadID, record.HistoryPath, record.HarnessHome)
 	if err == nil {
 		err = e.saveRecovered(ctx, run, snapshot)
@@ -484,6 +469,22 @@ func (e *Executor) saveRecovered(ctx context.Context, run store.RunRecord, snaps
 			return nil
 		}
 		if current.CancelRequestedAt != nil {
+			// A unique recovered turn can confirm an entire batched start.
+			if r.Configuration.Harness != "opencode" && current.NativeTurnID == nil {
+				messages, err := store.Messages(ctx, tx, current.ID)
+				if err != nil {
+					return err
+				}
+				initialInputs := 0
+				for _, message := range messages {
+					if message.Role == "user" && message.DeliveryNumber != nil {
+						initialInputs++
+					}
+				}
+				if initialInputs > 1 {
+					return cancelWithoutHistory(ctx, tx, r, &current, "The batched start outcome could not be confirmed before cancellation.")
+				}
+			}
 			return store.AgentFinished(ctx, tx, r, &current, session.Cancelled, nil, new("forced"))
 		}
 		return store.AgentFinished(ctx, tx, r, &current, session.Failed, &session.Error{Code: "harness_failed", Message: "Harness exited before completion.", Phase: new("execution"), Details: []session.Detail{}}, nil)

@@ -532,3 +532,76 @@ func TestConfirmedKillAtRetirementDeadline(t *testing.T) {
 		t.Fatal(v, err)
 	}
 }
+
+func TestConfirmedStopBeforeRecoveryRestart(t *testing.T) {
+	ctx := t.Context()
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	record, run, err := s.Read(ctx, a.SessionID)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	if err := e.forceStop(ctx, ctx, record, *run); err != nil {
+		t.Fatal(err)
+	}
+	e.Disconnect()
+	again := executor(a.SessionID, s, box)
+	defer again.Disconnect()
+	again.clock = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	tick(t, again)
+	tick(t, again)
+	v, err := s.Session(ctx, a.SessionID)
+	if err != nil || v.Status != session.Cancelled || v.Sandbox.State != "unavailable" || box.deletes != 0 || box.pauses != 1 {
+		t.Fatal(v, box.deletes, box.pauses, err)
+	}
+}
+
+func TestCancellationWithLeaseOutage(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	box.leaseError = harness.ErrUncertain
+	e.timeoutRenewAt = time.Time{}
+	e.Platform = &provisionRemote{remote: box, connectError: harness.ErrUncertain}
+	tick(t, e)
+	tick(t, e)
+	if len(box.killed) != 1 || box.deletes != 0 || box.pauses != 1 {
+		t.Fatal(box.killed, box.deletes, box.pauses)
+	}
+}
+
+func TestNaturallyCompletedBatchedTurnDuringCancellation(t *testing.T) {
+	ctx := t.Context()
+	s, box, a, e := setup(t)
+	tick(t, e)
+	complete(box)
+	tick(t, e)
+	tick(t, e)
+	next, err := s.Accept(ctx, store.Admission{SessionID: a.SessionID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "injected"}, {Text: "start"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.lostStart = true
+	if err := e.Tick(ctx); !errors.Is(err, harness.ErrUncertain) {
+		t.Fatal(err)
+	}
+	complete(box)
+	box.processes = nil
+	e.Disconnect()
+	if _, err := s.Cancel(ctx, a.SessionID, next.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	v, err := s.Run(ctx, a.SessionID, next.RunID)
+	if err != nil || v.Status != session.Completed || v.StopMethod != nil || v.FinalMessage == nil || v.FinalMessage.Text != "DONE" {
+		t.Fatal(v, err)
+	}
+}

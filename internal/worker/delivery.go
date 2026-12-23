@@ -353,11 +353,12 @@ func (e *Executor) forceStop(workerCtx, ctx context.Context, record store.Sessio
 		return err
 	}
 	process := matching(processes, record.ProcessID, record.LaunchID)
+	// A single journal entry records both the attempt and proof of absence.
+	o, err := e.operation(workerCtx, "process_stopped", &run.ID, nil, nil)
+	if err != nil {
+		return err
+	}
 	if process != nil {
-		o, err := e.operation(ctx, "kill", &run.ID, nil, nil)
-		if err != nil {
-			return err
-		}
 		if err := e.opStatus(ctx, o.ID, "sending", nil); err != nil {
 			return err
 		}
@@ -371,9 +372,9 @@ func (e *Executor) forceStop(workerCtx, ctx context.Context, record store.Sessio
 		if matching(processes, record.ProcessID, record.LaunchID) != nil {
 			return harness.ErrUncertain
 		}
-		if err := e.opStatus(workerCtx, o.ID, "confirmed", nil); err != nil {
-			return err
-		}
+	}
+	if err := e.opStatus(workerCtx, o.ID, "confirmed", nil); err != nil {
+		return err
 	}
 	if e.driver != nil {
 		if e.unregisterLimits != nil {
