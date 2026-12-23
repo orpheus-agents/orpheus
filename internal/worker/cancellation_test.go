@@ -345,10 +345,64 @@ func TestCancellationSurvivesAttachmentError(t *testing.T) {
 	if err != nil || view.Status != session.Cancelling || view.AgentStatus != nil || view.Hooks[2].Status != "pending" {
 		t.Fatal(view, err)
 	}
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	tick(t, e)
+	view, err = s.Run(t.Context(), a.SessionID, a.RunID)
+	if err != nil || len(box.killed) != 1 || view.Status != session.Finalizing || view.AgentStatus == nil || *view.AgentStatus != session.Cancelled {
+		t.Fatal(view, box.killed, err)
+	}
 	e.clock = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	tickUntil(t, e, func() bool {
+		view, err = s.Run(t.Context(), a.SessionID, a.RunID)
+		return err == nil && view.Status.Terminal()
+	})
 	tick(t, e)
-	tick(t, e)
-	if box.deletes != 1 {
-		t.Fatal(box.deletes)
+	if view.Status != session.Cancelled || view.Hooks[2].Status != "completed" || box.deletes != 0 {
+		t.Fatal(view, box.deletes)
+	}
+}
+
+func TestCancellationWhileHistoryIsUnavailable(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{true: "before_failure_commit", false: "before_snapshot"}[late], func(t *testing.T) {
+			s, box, a, e := setupHooks(t, true, false)
+			tickUntil(t, e, func() bool { return box.starts == 1 })
+			box.snapshotError = harness.Failure("context_lost", "Native history unavailable.")
+			cancel := func() {
+				if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if late {
+				failure, ok := errors.AsType[*harness.ExecutionError](e.Tick(t.Context()))
+				if !ok {
+					t.Fatal("expected snapshot error")
+				}
+				cancel()
+				if err := e.failure(t.Context(), failure); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				cancel()
+			}
+			if err := e.Tick(t.Context()); !errors.Is(err, harness.ErrUncertain) {
+				t.Fatal(err)
+			}
+			v, err := s.Run(t.Context(), a.SessionID, a.RunID)
+			if err != nil || v.Status != session.Cancelling || v.AgentStatus != nil {
+				t.Fatal(v, err)
+			}
+			e.Disconnect()
+			e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+			tickUntil(t, e, func() bool {
+				v, err = s.Run(t.Context(), a.SessionID, a.RunID)
+				return err == nil && v.Status.Terminal()
+			})
+			tick(t, e)
+			record, _, err := s.Read(t.Context(), a.SessionID)
+			if err != nil || v.Status != session.Cancelled || record.SandboxState != "unavailable" || box.pauses != 1 || box.deletes != 0 || len(box.killed) != 1 {
+				t.Fatal(v, record.SandboxState, box.pauses, box.deletes, box.killed, err)
+			}
+		})
 	}
 }

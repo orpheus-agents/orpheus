@@ -221,6 +221,9 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 			_ = driver.Close()
 		}
 	}()
+	if process == nil && run.ExecutionStartedAt != nil {
+		return e.recoverDead(ctx, ctx, *record, *run, driver)
+	}
 	if e.account == nil && source.Mode == "account" {
 		if record.HarnessHome == nil {
 			home, err := driver.StateDir(ctx)
@@ -244,9 +247,6 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 		}
 	}
 	if process == nil {
-		if run.ExecutionStartedAt != nil {
-			return e.recoverDead(ctx, *record, *run, driver)
-		}
 		o, err := e.operation(ctx, "launch", &run.ID, nil, nil)
 		if err != nil {
 			return err
@@ -418,9 +418,29 @@ func (e *Executor) rememberProcessEnvironment(process harness.Process) {
 	}
 	e.redactor.Add(values...)
 }
-func (e *Executor) recoverDead(ctx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
-	snapshot, err := driver.Recover(ctx, record.ThreadID, record.HistoryPath, record.HarnessHome)
+func (e *Executor) recoverDead(ctx, ioCtx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
+	// An unconfirmed batched injection cannot be reused even if its native
+	// history is readable. We have already verified process absence.
+	if run.CancelRequestedAt != nil && record.Configuration.Harness != "opencode" && run.NativeTurnID == nil {
+		messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
+		if err != nil {
+			return err
+		}
+		initialInputs := 0
+		for _, message := range messages {
+			if message.Role == "user" && message.DeliveryNumber != nil {
+				initialInputs++
+			}
+		}
+		if initialInputs > 1 {
+			return e.cancelWithoutHistory(ctx, run.ID, "The batched start outcome could not be confirmed before cancellation.")
+		}
+	}
+	snapshot, err := driver.Recover(ioCtx, record.ThreadID, record.HistoryPath, record.HarnessHome)
 	if err != nil {
+		if run.CancelRequestedAt != nil {
+			return e.cancelWithoutHistory(ctx, run.ID, "The stopped agent's history could not be recovered.")
+		}
 		return err
 	}
 	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
@@ -443,6 +463,24 @@ func (e *Executor) recoverDead(ctx context.Context, record store.SessionRecord, 
 		return store.AgentFinished(ctx, tx, r, &current, session.Failed, &session.Error{Code: "harness_failed", Message: "Harness exited before completion.", Phase: new("execution"), Details: []session.Detail{}}, nil)
 	})
 }
+
+func (e *Executor) cancelWithoutHistory(ctx context.Context, rid uuid.UUID, message string) error {
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		run, err := store.GetRun(ctx, tx, e.ID, rid)
+		if err != nil {
+			return err
+		}
+		if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+			r.SandboxState = "unavailable"
+			r.SandboxLastKnownState = new("unavailable")
+			r.SandboxError = &session.Error{Code: "context_lost", Message: message, Phase: new("recovery"), Details: []session.Detail{}}
+		}); err != nil {
+			return err
+		}
+		return store.AgentFinished(ctx, tx, r, &run, session.Cancelled, nil, new("forced"))
+	})
+}
+
 func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) error {
 	if !e.driver.HasUpdates() {
 		return nil

@@ -207,6 +207,11 @@ func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error
 			if current.Status.Terminal() {
 				return nil
 			}
+			// A cancellation can win the session lock after Tick has already
+			// returned an I/O failure. Only sandbox loss proves the agent stopped.
+			if current.ExecutionStartedAt != nil && current.AgentStatus == nil && current.CancelRequestedAt != nil && f.Code != "sandbox_lost" {
+				return nil
+			}
 			run = &current
 		}
 		// Admission must see termination and loss of the environment atomically.
@@ -308,6 +313,9 @@ func (e *Executor) Run(ctx context.Context) {
 			if !record.SlotReserved {
 				return
 			}
+			if run != nil && run.ExecutionStartedAt != nil && run.CancelRequestedAt != nil && run.CancelAttemptedAt == nil && run.AgentStatus == nil {
+				delay = min(delay, time.Second)
+			}
 			if deadline, ok := e.retirementDeadline(run); ok {
 				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); started.Before(grace) {
 					deadline = grace
@@ -377,7 +385,7 @@ func (e *Executor) Tick(ctx context.Context) (err error) {
 				return
 			}
 			// Failure to attach does not prove that the agent stopped.
-			if failure, ok := errors.AsType[*harness.ExecutionError](err); ok && failure.Code != "sandbox_lost" && failure.Code != "context_lost" {
+			if failure, ok := errors.AsType[*harness.ExecutionError](err); ok && failure.Code != "sandbox_lost" {
 				err = diagnostic.With(harness.ErrUncertain, diagnostic.Capture(err))
 			}
 		}
@@ -572,7 +580,10 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 		if err := e.forceStop(w.ioCtx, record, *run); err != nil {
 			return err
 		}
-		return e.ensureHarness(w.ioCtx, &record, run)
+		// Once the process is gone, account setup cannot affect the stop.
+		driver := e.NewDriver(e.sandbox, record, run.ID, session.Credentials{})
+		defer func() { _ = driver.Close() }()
+		return e.recoverDead(ctx, w.ioCtx, record, *run, driver)
 	}
 	// Streams opened under a tick-scoped deadline cannot be reused.
 	if w.cancel != nil && e.driver == nil {

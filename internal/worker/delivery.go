@@ -357,6 +357,13 @@ func (e *Executor) forceStop(ctx context.Context, record store.SessionRecord, ru
 		if err := e.sandbox.Kill(ctx, process.PID); err != nil {
 			return err
 		}
+		processes, err = e.sandbox.Processes(ctx)
+		if err != nil {
+			return err
+		}
+		if matching(processes, record.ProcessID, record.LaunchID) != nil {
+			return harness.ErrUncertain
+		}
 		if err := e.opStatus(ctx, o.ID, "confirmed", nil); err != nil {
 			return err
 		}
@@ -368,21 +375,6 @@ func (e *Executor) forceStop(ctx context.Context, record store.SessionRecord, ru
 		}
 		_ = e.driver.Close()
 		e.driver = nil
-	}
-	if record.Configuration.Harness != "opencode" && run.ExecutionStartedAt != nil && run.NativeTurnID == nil {
-		messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
-		if err != nil {
-			return err
-		}
-		initialInputs := 0
-		for _, message := range messages {
-			if message.Role == "user" && message.DeliveryNumber != nil {
-				initialInputs++
-			}
-		}
-		if initialInputs > 1 {
-			return harness.Failure("context_lost", "The batched start outcome could not be confirmed before cancellation.")
-		}
 	}
 	return nil
 }
