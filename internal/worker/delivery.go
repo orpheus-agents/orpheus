@@ -265,6 +265,26 @@ func (e *Executor) recordCancellation(ctx context.Context, tx pgx.Tx, r *store.S
 	return store.PublishRun(ctx, tx, r, run)
 }
 
+func (e *Executor) queueSandboxDeletion(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, rid uuid.UUID) error {
+	params, err := json.Marshal(*r.SandboxID)
+	if err != nil {
+		return err
+	}
+	q := db.New(tx)
+	op, err := q.CreateOperation(ctx, db.CreateOperationParams{ID: uuid.New(), SessionID: e.ID, RunID: &rid, Kind: "sandbox_delete", Parameters: params})
+	if err != nil {
+		return err
+	}
+	op.Status, op.AttemptedAt = "sending", new(e.now())
+	if err := store.SaveOperation(ctx, tx, &op); err != nil {
+		return err
+	}
+	return store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+		r.SandboxState = "deleting"
+		r.SandboxError = nil
+	})
+}
+
 // Retire the sandbox and finish the run atomically. A sending deletion is
 // retried directly through AgentBox, without a final sync inside the guest.
 func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
@@ -283,26 +303,10 @@ func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
 		if stopped {
 			return cancelWithoutHistory(ctx, tx, r, &run, "The stopped agent's history could not be recovered in time.")
 		}
-		params, err := json.Marshal(*r.SandboxID)
-		if err != nil {
+		if err := e.queueSandboxDeletion(ctx, tx, r, rid); err != nil {
 			return err
 		}
-		q := db.New(tx)
-		op, err := q.CreateOperation(ctx, db.CreateOperationParams{ID: uuid.New(), SessionID: e.ID, RunID: &rid, Kind: "sandbox_delete", Parameters: params})
-		if err != nil {
-			return err
-		}
-		op.Status, op.AttemptedAt = "sending", new(e.now())
-		if err := store.SaveOperation(ctx, tx, &op); err != nil {
-			return err
-		}
-		if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
-			r.SandboxState = "deleting"
-			r.SandboxError = nil
-		}); err != nil {
-			return err
-		}
-		if err := q.SkipPendingHooks(ctx, rid); err != nil {
+		if err := db.New(tx).SkipPendingHooks(ctx, rid); err != nil {
 			return err
 		}
 		run.AgentStatus = new(session.Cancelled)

@@ -49,6 +49,7 @@ type Executor struct {
 	timeoutRunID     uuid.UUID
 	runnerReady      bool
 	hookTermSent     uuid.UUID
+	hookTermUntil    time.Time
 	clock            func() time.Time
 	redactor         *diagnostic.Redactor
 }
@@ -296,12 +297,15 @@ func (e *Executor) Disconnect() {
 	}
 	e.sandbox = nil
 	e.runnerReady = false
-	e.hookTermSent = uuid.Nil
+	if e.hookTermUntil.IsZero() {
+		e.hookTermSent = uuid.Nil
+	}
 	e.redactor = new(diagnostic.Redactor)
 }
 func (e *Executor) Run(ctx context.Context) {
 	defer e.Disconnect()
 	retryingGuest := false
+	var finalizing uuid.UUID
 	for ctx.Err() == nil {
 		started := e.now()
 		err := e.Tick(ctx)
@@ -346,6 +350,22 @@ func (e *Executor) Run(ctx context.Context) {
 			}
 			if run != nil && run.ExecutionStartedAt != nil && run.CancelRequestedAt != nil && run.CancelAttemptedAt == nil && run.AgentStatus == nil {
 				delay = min(delay, time.Second)
+			}
+			if run != nil && run.Status == session.Finalizing {
+				delay = min(delay, time.Second)
+				// The transition may have happened in failure handling. Do not
+				// spend a short hook budget sleeping before the first attempt.
+				if finalizing != run.ID {
+					finalizing = run.ID
+					continue
+				}
+				if h, err := e.Store.Hook(ctx, run.ID, "after_run"); err == nil && h != nil && h.DeadlineAt != nil {
+					for _, at := range []time.Time{*h.DeadlineAt, e.finalizationEnd(*h)} {
+						if started.Before(at) {
+							delay = min(delay, at.Sub(e.now()))
+						}
+					}
+				}
 			}
 			if cancelling {
 				// Retry a failed retirement write even after the guest deadline.
@@ -490,30 +510,6 @@ func (e *Executor) Tick(ctx context.Context) (err error) {
 	return err
 }
 
-func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
-	if err := e.preparePaths(ctx, &record); err != nil {
-		return err
-	}
-	done, hookError, err := e.runHook(ctx, record, run, "after_run")
-	if err != nil || !done {
-		return err
-	}
-	if run.AgentStatus == nil {
-		return harness.ErrUncertain
-	}
-	status, problem := *run.AgentStatus, run.AgentError
-	if status == session.Completed && hookError != nil {
-		status, problem = session.Failed, hookError
-	}
-	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-		current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-		if err != nil {
-			return err
-		}
-		return store.Finish(ctx, tx, r, &current, status, problem, current.StopMethod)
-	})
-}
-
 func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) {
 	record, run, err := e.read(ctx)
 	defer func() { err = e.bindFailure(err, record, run) }()
@@ -605,6 +601,9 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 
 		return e.cancelRun(ctx, record, *run)
 	}
+	if run.Status == session.Finalizing {
+		return e.finalizeRun(ctx, record, *run)
+	}
 	// Recheck after each read: the deadline or an API cancellation may
 	// arrive during reconnect, attachment or snapshot reconciliation.
 	if err := e.checkCancellation(ctx, w, run); err != nil {
@@ -622,9 +621,6 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	}
 	if run.ExecutionStartedAt == nil && run.CancelRequestedAt != nil {
 		return nil
-	}
-	if run.Status == session.Finalizing {
-		return e.finalizeRun(ctx, record, *run)
 	}
 	if run.ExecutionStartedAt == nil {
 		if err := e.preparePaths(ctx, &record); err != nil {

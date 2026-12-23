@@ -49,6 +49,14 @@ after a run, Orpheus deletes a single-run sandbox or pauses a reusable one.
 The AgentBox plan's maximum uninterrupted sandbox lifetime still applies:
 lease renewal does not extend that limit.
 
+The `after_run` timeout starts when the run enters `finalizing`. It covers
+reconnection, script preparation and execution. If the worker cannot start
+the hook in time or confirm its termination after the stop grace period,
+it reports `hook_timeout` and queues direct deletion, even for a reusable
+sandbox. Unsynced files can be lost. The slot stays reserved until deletion
+or absence is confirmed. An earlier agent failure or cancellation remains
+the run outcome.
+
 Paused reusable sandboxes expire after 14 days by default. See
 [sandbox retention](docs/sandbox-retention.md) for configuration, cleanup behavior
 and the continuation API contract.

@@ -22,6 +22,23 @@ func (s *Store) Hook(ctx context.Context, runID uuid.UUID, name string) (*HookEx
 	return &h, err
 }
 
+func SaveHook(ctx context.Context, tx pgx.Tx, h HookExecution) error {
+	for _, field := range []**time.Time{&h.StartedAt, &h.DeadlineAt, &h.CancelAttemptedAt, &h.KillAttemptedAt, &h.FinishedAt} {
+		if *field != nil {
+			*field = new((*field).UTC().Truncate(time.Microsecond))
+		}
+	}
+	return db.New(tx).SaveHookExecution(ctx, db.SaveHookExecutionParams{
+		ID: h.ID, Status: h.Status, StartedAt: h.StartedAt, DeadlineAt: h.DeadlineAt,
+		CancelAttemptedAt: h.CancelAttemptedAt,
+		KillAttemptedAt:   h.KillAttemptedAt, StartAttempts: h.StartAttempts,
+		FinishedAt: h.FinishedAt, ExitCode: h.ExitCode, Signal: h.Signal,
+		Output: h.Output, OutputCompleteness: h.OutputCompleteness,
+		TruncationReason: h.TruncationReason, Error: h.Error,
+		StopReason: h.StopReason, StartedAttempt: h.StartedAttempt,
+	})
+}
+
 func FailUnfinishedHooks(ctx context.Context, tx pgx.Tx, runID uuid.UUID, activeName string, problem *session.Error) error {
 	hooks, err := db.New(tx).HookExecutions(ctx, runID)
 	if err != nil {
@@ -39,15 +56,7 @@ func FailUnfinishedHooks(ctx context.Context, tx pgx.Tx, runID uuid.UUID, active
 		} else {
 			h.Status = "skipped"
 		}
-		if err := db.New(tx).SaveHookExecution(ctx, db.SaveHookExecutionParams{
-			ID: h.ID, Status: h.Status, StartedAt: h.StartedAt, DeadlineAt: h.DeadlineAt,
-			CancelAttemptedAt: h.CancelAttemptedAt, FinishedAt: h.FinishedAt,
-			KillAttemptedAt: h.KillAttemptedAt, StartAttempts: h.StartAttempts,
-			ExitCode: h.ExitCode, Signal: h.Signal, Output: h.Output,
-			OutputCompleteness: h.OutputCompleteness, TruncationReason: h.TruncationReason,
-			Error:      h.Error,
-			StopReason: h.StopReason, StartedAttempt: h.StartedAttempt,
-		}); err != nil {
+		if err := SaveHook(ctx, tx, h); err != nil {
 			return err
 		}
 	}
@@ -76,20 +85,7 @@ func (s *Store) changeHook(ctx context.Context, sid, rid uuid.UUID, name string,
 		if reflect.DeepEqual(beforeHook, h) && reflect.DeepEqual(beforeRun, r) {
 			return nil
 		}
-		for _, field := range []**time.Time{&h.StartedAt, &h.DeadlineAt, &h.CancelAttemptedAt, &h.KillAttemptedAt, &h.FinishedAt} {
-			if *field != nil {
-				*field = new((*field).UTC().Truncate(time.Microsecond))
-			}
-		}
-		if err := db.New(tx).SaveHookExecution(ctx, db.SaveHookExecutionParams{
-			ID: h.ID, Status: h.Status, StartedAt: h.StartedAt, DeadlineAt: h.DeadlineAt,
-			CancelAttemptedAt: h.CancelAttemptedAt,
-			KillAttemptedAt:   h.KillAttemptedAt, StartAttempts: h.StartAttempts,
-			FinishedAt: h.FinishedAt, ExitCode: h.ExitCode, Signal: h.Signal,
-			Output: h.Output, OutputCompleteness: h.OutputCompleteness,
-			TruncationReason: h.TruncationReason, Error: h.Error,
-			StopReason: h.StopReason, StartedAttempt: h.StartedAttempt,
-		}); err != nil {
+		if err := SaveHook(ctx, tx, h); err != nil {
 			return err
 		}
 		return PublishRun(ctx, tx, record, &r)
@@ -105,12 +101,18 @@ func (s *Store) ReserveHookStart(ctx context.Context, sid, rid uuid.UUID, name s
 			h.StartAttempts != expected || h.StopReason != nil {
 			return nil
 		}
+		now := time.Now().UTC()
+		if h.DeadlineAt != nil && !now.Before(*h.DeadlineAt) {
+			return nil
+		}
 		if expected == 0 {
 			if h.Status != "pending" {
 				return nil
 			}
-			now := time.Now().UTC()
-			h.Status, h.StartedAt, h.DeadlineAt = "running", &now, new(now.Add(timeout))
+			h.Status, h.StartedAt = "running", &now
+			if h.DeadlineAt == nil {
+				h.DeadlineAt = new(now.Add(timeout))
+			}
 			r.Phase = &name
 		} else if h.Status != "running" {
 			return nil
