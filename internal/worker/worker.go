@@ -265,7 +265,7 @@ func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error
 	})
 	return diagnostic.With(err, fields)
 }
-func (e *Executor) Disconnect() {
+func (e *Executor) closeDriver() {
 	if e.unregisterLimits != nil {
 		e.unregisterLimits()
 		e.unregisterLimits = nil
@@ -274,6 +274,10 @@ func (e *Executor) Disconnect() {
 		_ = e.driver.Close()
 		e.driver = nil
 	}
+}
+
+func (e *Executor) Disconnect() {
+	e.closeDriver()
 	if e.account != nil {
 		_ = e.account.Close()
 		e.account = nil
@@ -288,6 +292,7 @@ func (e *Executor) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		started := e.now()
 		err := e.Tick(ctx)
+		reconnect := false
 		if err != nil {
 			if f, ok := errors.AsType[*harness.ExecutionError](err); ok {
 				if saveErr := e.failure(ctx, f); saveErr != nil && ctx.Err() == nil {
@@ -302,13 +307,21 @@ func (e *Executor) Run(ctx context.Context) {
 					observation = "uncertain"
 				}
 				_ = e.observation(ctx, observation)
-				e.Disconnect()
+				reconnect = true
 			} else if ctx.Err() == nil {
 				slog.WarnContext(ctx, "Session tick failed", "session_id", e.ID, "error_type", diagnostic.Describe(err))
 			}
 		}
 		record, run, readErr := e.read(ctx)
 		delay := e.Store.Settings.WorkerPoll
+		if reconnect {
+			// A failed interrupt or snapshot does not invalidate guest access.
+			if readErr == nil && run != nil && run.CancelAttemptedAt != nil && started.Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
+				e.closeDriver()
+			} else {
+				e.Disconnect()
+			}
+		}
 		if readErr == nil {
 			if !record.SlotReserved {
 				return
@@ -322,6 +335,9 @@ func (e *Executor) Run(ctx context.Context) {
 				}
 				if started.Before(deadline) {
 					delay = min(delay, deadline.Sub(e.now()))
+					if err != nil {
+						delay = min(delay, time.Second)
+					}
 				}
 			} else if err == nil && run == nil && record.SandboxState == "deleting" && e.settleRetryAt.IsZero() {
 				// Send the queued deletion immediately, even with a long poll.
@@ -604,7 +620,7 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	}
 	// Streams opened under a tick-scoped deadline cannot be reused.
 	if w.cancel != nil && e.driver == nil {
-		defer e.Disconnect()
+		defer e.closeDriver()
 	}
 	if err := e.ensureHarness(ctx, w.ioCtx, &record, run); err != nil {
 		return err
@@ -637,7 +653,7 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 		}
 	}
 	if dispatched {
-		if err := e.refresh(w.ioCtx, record); err != nil {
+		if err := e.refresh(ctx, w.ioCtx, record); err != nil {
 			return err
 		}
 	} else {

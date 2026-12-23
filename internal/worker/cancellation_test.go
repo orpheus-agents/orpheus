@@ -309,18 +309,17 @@ func TestGraceLeavesTimeForProcessKill(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	e.clock = func() time.Time { return now }
+	s.Settings.CancelGrace = 3 * time.Second
 	e.driver = stalledSnapshot{&fakeDriver{r: box}, func(d time.Duration) {
 		if d > s.Settings.CancelGrace {
 			t.Fatal("snapshot consumed kill budget", d)
 		}
 		now = now.Add(d + time.Second)
 	}}
-	if err := e.Tick(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
-	e.Disconnect()
-	tick(t, e)
-	tick(t, e)
+	e.Platform = &provisionRemote{remote: box, connectError: harness.ErrUncertain}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e.Run(ctx)
 	view, err := s.Session(t.Context(), a.SessionID)
 	if err != nil || view.Status != session.Cancelled || view.Sandbox.State != "paused" || len(box.killed) != 1 || box.deletes != 0 || box.cancels != 1 {
 		t.Fatal(view, box.killed, box.deletes, err)
@@ -602,6 +601,76 @@ func TestNaturallyCompletedBatchedTurnDuringCancellation(t *testing.T) {
 	tick(t, e)
 	v, err := s.Run(ctx, a.SessionID, next.RunID)
 	if err != nil || v.Status != session.Completed || v.StopMethod != nil || v.FinalMessage == nil || v.FinalMessage.Text != "DONE" {
+		t.Fatal(v, err)
+	}
+}
+
+func TestCancellationStreamKeepsGuestAccess(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	e.Disconnect()
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	if e.driver != nil || e.sandbox == nil || box.cancels != 1 {
+		t.Fatal("expected closed stream with active guest access")
+	}
+	e.Platform = &provisionRemote{remote: box, connectError: harness.ErrUncertain}
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	tick(t, e)
+	if len(box.killed) != 1 {
+		t.Fatal(box.killed)
+	}
+}
+
+func TestCancellationRetriesHistoryBeforeLongPoll(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	s.Settings.WorkerPoll = time.Minute
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	reads := 0
+	e.NewDriver = func(harness.Sandbox, store.SessionRecord, uuid.UUID, session.Credentials) harness.Driver {
+		reads++
+		box.snapshotError = harness.ErrUncertain
+		if reads == 2 {
+			box.snapshotError = nil
+			s.Settings.WorkerPoll = time.Millisecond
+		}
+		return &fakeDriver{r: box}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e.Run(ctx)
+	if reads != 2 || len(box.killed) != 1 || box.pauses != 1 || box.deletes != 0 {
+		t.Fatal(reads, box.killed, box.pauses, box.deletes)
+	}
+}
+
+func TestCancellationCommitsSnapshotAfterGrace(t *testing.T) {
+	ctx := t.Context()
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	record, _, err := s.Read(ctx, a.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete(box)
+	ioCtx, expire := context.WithCancel(ctx)
+	defer expire()
+	e.driver = &cancellationDriver{fakeDriver: &fakeDriver{r: box}, t: t, onSnapshot: expire}
+	if err := e.refresh(ctx, ioCtx, record); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Run(ctx, a.SessionID, a.RunID)
+	if err != nil || v.Status != session.Completed || v.FinalMessage == nil || v.FinalMessage.Text != "DONE" {
 		t.Fatal(v, err)
 	}
 }

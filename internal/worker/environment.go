@@ -151,12 +151,7 @@ func (e *Executor) ensureHarness(workerCtx, ctx context.Context, record *store.S
 			_ = e.account.Close()
 			e.account = nil
 		}
-		if e.unregisterLimits != nil {
-			e.unregisterLimits()
-			e.unregisterLimits = nil
-		}
-		_ = e.driver.Close()
-		e.driver = nil
+		e.closeDriver()
 	}
 	if repair && e.account != nil {
 		_ = e.account.Close()
@@ -512,11 +507,11 @@ func cancelWithoutHistory(ctx context.Context, tx pgx.Tx, r *store.SessionRecord
 	return store.AgentFinished(ctx, tx, r, run, session.Cancelled, nil, new("forced"))
 }
 
-func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) error {
+func (e *Executor) refresh(ctx, ioCtx context.Context, record store.SessionRecord) error {
 	if !e.driver.HasUpdates() {
 		return nil
 	}
-	snapshot, err := e.driver.Snapshot(ctx, *record.ThreadID, record.HistoryPath, record.HistoryOffset)
+	snapshot, err := e.driver.Snapshot(ioCtx, *record.ThreadID, record.HistoryPath, record.HistoryOffset)
 	if err != nil {
 		return err
 	}

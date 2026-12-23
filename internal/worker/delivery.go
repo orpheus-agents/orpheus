@@ -376,13 +376,6 @@ func (e *Executor) forceStop(workerCtx, ctx context.Context, record store.Sessio
 	if err := e.opStatus(workerCtx, o.ID, "confirmed", nil); err != nil {
 		return err
 	}
-	if e.driver != nil {
-		if e.unregisterLimits != nil {
-			e.unregisterLimits()
-			e.unregisterLimits = nil
-		}
-		_ = e.driver.Close()
-		e.driver = nil
-	}
+	e.closeDriver()
 	return nil
 }
