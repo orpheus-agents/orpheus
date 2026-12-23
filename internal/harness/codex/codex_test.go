@@ -349,3 +349,41 @@ func TestOnlyCompletedCompactionsEnterHistory(t *testing.T) {
 		t.Fatal(items)
 	}
 }
+
+type busyStream struct {
+	*testStream
+	writing chan context.Context
+}
+
+func (s busyStream) Write(ctx context.Context, _ []byte) (int, error) {
+	s.writing <- ctx
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func TestInterruptCanTimeOutWaitingForWriter(t *testing.T) {
+	rpc := NewRPC(nil, 5*time.Second, new(diagnostic.Redactor))
+	stream := busyStream{&testStream{out: make(chan []byte, 1)}, make(chan context.Context, 2)}
+	ctx, cancel := context.WithCancel(t.Context())
+	rpc.begin(ctx, cancel, stream, true)
+	defer func() { _ = rpc.Close() }()
+	stream.out <- []byte("{\"id\":1,\"method\":\"unsupported\"}\n")
+	select {
+	case writer := <-stream.writing:
+		if _, ok := writer.Deadline(); !ok {
+			t.Fatal("unbounded server reply")
+		}
+		defer func() {
+			if writer.Err() != nil {
+				t.Fatal("interrupt waited for server reply")
+			}
+		}()
+	case <-time.After(time.Second):
+		t.Fatal("reader did not write")
+	}
+	call, stop := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer stop()
+	if err := rpc.Call(call, "turn/interrupt", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}

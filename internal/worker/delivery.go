@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -16,7 +17,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
-func (e *Executor) send(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
+func (e *Executor) send(ctx context.Context, record store.SessionRecord, run *store.RunRecord) error {
 	messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
 	if err != nil {
 		return err
@@ -100,11 +101,15 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		if err != nil {
 			return err
 		}
-		if current.CancelRequestedAt != nil || current.Status.Terminal() {
+		*run = current
+		if run.CancelRequestedAt != nil || run.Status.Terminal() {
 			return nil
 		}
+		if run.DeadlineAt != nil && !e.now().Before(*run.DeadlineAt) {
+			return e.recordCancellation(ctx, tx, r, run)
+		}
 		if store.BudgetExhausted(*r) {
-			return store.EnforceTokenBudget(ctx, tx, r, &current)
+			return store.EnforceTokenBudget(ctx, tx, r, run)
 		}
 		for _, input := range batch {
 			m, err := store.GetMessage(ctx, tx, input.ID)
@@ -116,16 +121,15 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 				return err
 			}
 		}
-		if kind == "start" && current.ExecutionStartedAt == nil {
+		if kind == "start" && run.ExecutionStartedAt == nil {
 			now := time.Now().UTC()
-			current.ExecutionStartedAt = &now
-			current.DeadlineAt = new(now.Add(time.Duration(record.Configuration.Public.Limits.RunTimeoutSeconds) * time.Second))
-			current.Phase = new("agent")
-			if err := store.PublishRun(ctx, tx, r, &current); err != nil {
+			run.ExecutionStartedAt = &now
+			run.DeadlineAt = new(now.Add(time.Duration(record.Configuration.Public.Limits.RunTimeoutSeconds) * time.Second))
+			run.Phase = new("agent")
+			if err := store.PublishRun(ctx, tx, r, run); err != nil {
 				return err
 			}
 		}
-		run = current
 		send = true
 		return nil
 	})
@@ -151,7 +155,7 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		result, deliveryErr = e.invoke(ctx, o, nil, dispatch)
 	}
 	if deliveryErr != nil {
-		deliveryErr = e.bindFailure(deliveryErr, record, &run)
+		deliveryErr = e.bindFailure(deliveryErr, record, run)
 		fields := diagnostic.Capture(deliveryErr)
 		problem := (*session.Error)(nil)
 		status := "uncertain"
@@ -230,6 +234,82 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		return nil
 	})
 }
+
+func (e *Executor) beginCancellation(ctx context.Context, run *store.RunRecord) error {
+	now := e.now()
+	timedOut := run.DeadlineAt != nil && !now.Before(*run.DeadlineAt)
+	if run.CancelAttemptedAt != nil || (!timedOut && run.CancelRequestedAt == nil) {
+		return nil
+	}
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		current, err := store.GetRun(ctx, tx, e.ID, run.ID)
+		if err != nil {
+			return err
+		}
+		*run = current
+		if run.Status.Terminal() || run.AgentStatus != nil || run.CancelAttemptedAt != nil {
+			return nil
+		}
+		return e.recordCancellation(ctx, tx, r, run)
+	})
+}
+
+func (e *Executor) recordCancellation(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store.RunRecord) error {
+	now := e.now()
+	if run.CancelRequestedAt == nil {
+		run.CancelRequestedAt = &now
+		run.StopReason = new("run_timeout")
+		run.Status = session.Cancelling
+	}
+	run.CancelAttemptedAt = &now
+	return store.PublishRun(ctx, tx, r, run)
+}
+
+// Retire the sandbox and finish the run atomically. A sending deletion is
+// retried directly through AgentBox, without a final sync inside the guest.
+func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		run, err := store.GetRun(ctx, tx, e.ID, rid)
+		if err != nil {
+			return err
+		}
+		if run.Status != session.Cancelling || run.AgentStatus != nil || r.SandboxID == nil {
+			return nil
+		}
+		stopped, err := e.processStopped(ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			return cancelWithoutHistory(ctx, tx, r, &run, "The stopped agent's history could not be recovered in time.")
+		}
+		params, err := json.Marshal(*r.SandboxID)
+		if err != nil {
+			return err
+		}
+		q := db.New(tx)
+		op, err := q.CreateOperation(ctx, db.CreateOperationParams{ID: uuid.New(), SessionID: e.ID, RunID: &rid, Kind: "sandbox_delete", Parameters: params})
+		if err != nil {
+			return err
+		}
+		op.Status, op.AttemptedAt = "sending", new(e.now())
+		if err := store.SaveOperation(ctx, tx, &op); err != nil {
+			return err
+		}
+		if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+			r.SandboxState = "deleting"
+			r.SandboxError = nil
+		}); err != nil {
+			return err
+		}
+		if err := q.SkipPendingHooks(ctx, rid); err != nil {
+			return err
+		}
+		run.AgentStatus = new(session.Cancelled)
+		return store.Finish(ctx, tx, r, &run, session.Cancelled, nil, new("forced"))
+	})
+}
+
 func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
 	if run.ExecutionStartedAt == nil {
 		return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
@@ -243,18 +323,6 @@ func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, ru
 	o, err := e.operation(ctx, "cancel", &run.ID, nil, nil)
 	if err != nil {
 		return err
-	}
-	if run.CancelAttemptedAt == nil {
-		if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-			current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-			if err != nil {
-				return err
-			}
-			current.CancelAttemptedAt = new(time.Now().UTC())
-			return store.PublishRun(ctx, tx, r, &current)
-		}); err != nil {
-			return err
-		}
 	}
 	turn := run.NativeTurnID
 	if turn == nil && record.Configuration.Harness == "opencode" {
@@ -278,49 +346,35 @@ func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, ru
 	}
 	return e.opStatus(ctx, o.ID, "confirmed", nil)
 }
-func (e *Executor) forceStop(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
+func (e *Executor) forceStop(workerCtx, ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
 	processes, err := e.sandbox.Processes(ctx)
 	if err != nil {
 		return err
 	}
 	process := matching(processes, record.ProcessID, record.LaunchID)
+	// A single journal entry records both the attempt and proof of absence.
+	o, err := e.operation(workerCtx, "process_stopped", &run.ID, nil, nil)
+	if err != nil {
+		return err
+	}
 	if process != nil {
-		o, err := e.operation(ctx, "kill", &run.ID, nil, nil)
-		if err != nil {
-			return err
-		}
 		if err := e.opStatus(ctx, o.ID, "sending", nil); err != nil {
 			return err
 		}
 		if err := e.sandbox.Kill(ctx, process.PID); err != nil {
 			return err
 		}
-		if err := e.opStatus(ctx, o.ID, "confirmed", nil); err != nil {
-			return err
-		}
-	}
-	if e.driver != nil {
-		if e.unregisterLimits != nil {
-			e.unregisterLimits()
-			e.unregisterLimits = nil
-		}
-		_ = e.driver.Close()
-		e.driver = nil
-	}
-	if record.Configuration.Harness != "opencode" && run.ExecutionStartedAt != nil && run.NativeTurnID == nil {
-		messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
+		processes, err = e.sandbox.Processes(ctx)
 		if err != nil {
 			return err
 		}
-		initialInputs := 0
-		for _, message := range messages {
-			if message.Role == "user" && message.DeliveryNumber != nil {
-				initialInputs++
-			}
-		}
-		if initialInputs > 1 {
-			return harness.Failure("context_lost", "The batched start outcome could not be confirmed before cancellation.")
+		if matching(processes, record.ProcessID, record.LaunchID) != nil {
+			return harness.ErrUncertain
 		}
 	}
+	if err := e.opStatus(workerCtx, o.ID, "confirmed", nil); err != nil {
+		return err
+	}
+	e.closeDriver()
 	return nil
 }

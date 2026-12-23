@@ -69,6 +69,10 @@ func (e *Executor) ensureSandbox(ctx context.Context, record *store.SessionRecor
 			return err
 		}
 	case e.timeoutRunID != run.ID || !time.Now().Before(e.timeoutRenewAt):
+		// Do not block a stop on lease renewal when the guest is attached.
+		if end, ok := e.retirementDeadline(run); ok && end.Sub(e.now()) <= 2*time.Minute {
+			return nil
+		}
 		if err := e.sandbox.SetTimeout(ctx, sandboxLeaseTimeout); err != nil {
 			return err
 		}
@@ -116,7 +120,7 @@ func matching(processes []harness.Process, pid *int, launch *uuid.UUID) *harness
 func launchMatches(processes []harness.Process, id uuid.UUID) []harness.Process {
 	return slices.DeleteFunc(slices.Clone(processes), func(p harness.Process) bool { return p.Env["ORPHEUS_LAUNCH_ID"] != id.String() })
 }
-func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecord, run *store.RunRecord) error {
+func (e *Executor) ensureHarness(workerCtx, ctx context.Context, record *store.SessionRecord, run *store.RunRecord) error {
 	cfg := record.Configuration
 	source, err := e.Store.SessionCredentials(ctx, *record)
 	if err != nil {
@@ -147,12 +151,7 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 			_ = e.account.Close()
 			e.account = nil
 		}
-		if e.unregisterLimits != nil {
-			e.unregisterLimits()
-			e.unregisterLimits = nil
-		}
-		_ = e.driver.Close()
-		e.driver = nil
+		e.closeDriver()
 	}
 	if repair && e.account != nil {
 		_ = e.account.Close()
@@ -221,6 +220,20 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 			_ = driver.Close()
 		}
 	}()
+	if process == nil && run.ExecutionStartedAt != nil {
+		if run.CancelRequestedAt != nil {
+			op, err := e.operation(workerCtx, "process_stopped", &run.ID, nil, nil)
+			if err != nil {
+				return err
+			}
+			if op.Status != "confirmed" {
+				if err := e.opStatus(workerCtx, op.ID, "confirmed", nil); err != nil {
+					return err
+				}
+			}
+		}
+		return e.recoverDead(workerCtx, ctx, *record, *run, driver)
+	}
 	if e.account == nil && source.Mode == "account" {
 		if record.HarnessHome == nil {
 			home, err := driver.StateDir(ctx)
@@ -244,9 +257,6 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 		}
 	}
 	if process == nil {
-		if run.ExecutionStartedAt != nil {
-			return e.recoverDead(ctx, *record, *run, driver)
-		}
 		o, err := e.operation(ctx, "launch", &run.ID, nil, nil)
 		if err != nil {
 			return err
@@ -418,11 +428,27 @@ func (e *Executor) rememberProcessEnvironment(process harness.Process) {
 	}
 	e.redactor.Add(values...)
 }
-func (e *Executor) recoverDead(ctx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
-	snapshot, err := driver.Recover(ctx, record.ThreadID, record.HistoryPath, record.HarnessHome)
-	if err != nil {
-		return err
+
+func (e *Executor) processStopped(ctx context.Context, q db.DBTX, rid uuid.UUID) (bool, error) {
+	op, err := db.New(q).FindOperation(ctx, db.FindOperationParams{SessionID: e.ID, RunID: &rid, Kind: "process_stopped"})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
+	return op.Status == "confirmed", err
+}
+
+func (e *Executor) recoverDead(ctx, ioCtx context.Context, record store.SessionRecord, run store.RunRecord, driver harness.Driver) error {
+	snapshot, err := driver.Recover(ioCtx, record.ThreadID, record.HistoryPath, record.HarnessHome)
+	if err == nil {
+		err = e.saveRecovered(ctx, run, snapshot)
+	}
+	if failure, ok := errors.AsType[*harness.ExecutionError](err); ok && failure.Code == "context_lost" && run.CancelRequestedAt != nil {
+		return e.cancelWithoutHistory(ctx, run.ID, "The stopped agent's history is unavailable or inconsistent.")
+	}
+	return err
+}
+
+func (e *Executor) saveRecovered(ctx context.Context, run store.RunRecord, snapshot harness.Snapshot) error {
 	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
 		if err := store.Reconcile(ctx, tx, r, snapshot); err != nil {
 			return err
@@ -438,16 +464,54 @@ func (e *Executor) recoverDead(ctx context.Context, record store.SessionRecord, 
 			return nil
 		}
 		if current.CancelRequestedAt != nil {
+			// A unique recovered turn can confirm an entire batched start.
+			if r.Configuration.Harness != "opencode" && current.NativeTurnID == nil {
+				messages, err := store.Messages(ctx, tx, current.ID)
+				if err != nil {
+					return err
+				}
+				initialInputs := 0
+				for _, message := range messages {
+					if message.Role == "user" && message.DeliveryNumber != nil {
+						initialInputs++
+					}
+				}
+				if initialInputs > 1 {
+					return cancelWithoutHistory(ctx, tx, r, &current, "The batched start outcome could not be confirmed before cancellation.")
+				}
+			}
 			return store.AgentFinished(ctx, tx, r, &current, session.Cancelled, nil, new("forced"))
 		}
 		return store.AgentFinished(ctx, tx, r, &current, session.Failed, &session.Error{Code: "harness_failed", Message: "Harness exited before completion.", Phase: new("execution"), Details: []session.Detail{}}, nil)
 	})
 }
-func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) error {
+
+func (e *Executor) cancelWithoutHistory(ctx context.Context, rid uuid.UUID, message string) error {
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		run, err := store.GetRun(ctx, tx, e.ID, rid)
+		if err != nil {
+			return err
+		}
+		return cancelWithoutHistory(ctx, tx, r, &run, message)
+	})
+}
+
+func cancelWithoutHistory(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store.RunRecord, message string) error {
+	if err := store.UpdateSandbox(ctx, tx, r, func(r *store.SessionRecord) {
+		r.SandboxState = "unavailable"
+		r.SandboxLastKnownState = new("unavailable")
+		r.SandboxError = &session.Error{Code: "context_lost", Message: message, Phase: new("recovery"), Details: []session.Detail{}}
+	}); err != nil {
+		return err
+	}
+	return store.AgentFinished(ctx, tx, r, run, session.Cancelled, nil, new("forced"))
+}
+
+func (e *Executor) refresh(ctx, ioCtx context.Context, record store.SessionRecord) error {
 	if !e.driver.HasUpdates() {
 		return nil
 	}
-	snapshot, err := e.driver.Snapshot(ctx, *record.ThreadID, record.HistoryPath, record.HistoryOffset)
+	snapshot, err := e.driver.Snapshot(ioCtx, *record.ThreadID, record.HistoryPath, record.HistoryOffset)
 	if err != nil {
 		return err
 	}
@@ -485,7 +549,7 @@ func (e *Executor) settleEnvironment(ctx context.Context, record store.SessionRe
 		return err
 	}
 	state, code, message := "pausing", "environment_unavailable", "Sandbox pause failed; retrying."
-	if !record.AllowMultipleRuns {
+	if !record.AllowMultipleRuns || record.SandboxState == "deleting" {
 		state, code, message = "deleting", "sandbox_delete_failed", "Sandbox deletion failed; retrying."
 	}
 	if stateErr := e.state(ctx, state, &session.Error{Code: code, Message: message, Phase: new("recovery"), Details: []session.Detail{}}); stateErr != nil {
@@ -497,7 +561,7 @@ func (e *Executor) settleEnvironment(ctx context.Context, record store.SessionRe
 	return nil
 }
 func (e *Executor) settleEnvironmentNow(ctx context.Context, record store.SessionRecord) error {
-	if record.AllowMultipleRuns {
+	if record.AllowMultipleRuns && record.SandboxState != "deleting" {
 		return e.pauseNow(ctx, record)
 	}
 	return e.deleteNow(ctx, record)

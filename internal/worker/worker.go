@@ -38,6 +38,7 @@ type Executor struct {
 	unregisterLimits func()
 	sandbox          harness.Sandbox
 	driverRunID      uuid.UUID
+	graceCancel      context.CancelFunc
 	driver           harness.Driver
 	account          credentials.Sync
 	snapshot         harness.Snapshot
@@ -207,6 +208,11 @@ func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error
 			if current.Status.Terminal() {
 				return nil
 			}
+			// A cancellation can win the session lock after Tick has already
+			// returned an I/O failure. Only sandbox loss proves the agent stopped.
+			if current.ExecutionStartedAt != nil && current.AgentStatus == nil && current.CancelRequestedAt != nil && f.Code != "sandbox_lost" {
+				return nil
+			}
 			run = &current
 		}
 		// Admission must see termination and loss of the environment atomically.
@@ -260,7 +266,17 @@ func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error
 	})
 	return diagnostic.With(err, fields)
 }
-func (e *Executor) Disconnect() {
+func (e *Executor) closeDriver() {
+	if e.graceCancel != nil {
+		e.graceCancel()
+		e.graceCancel = nil
+	}
+	// OpenCode exports credentials over this stream. Final sync can
+	// reopen the console or export offline using the retained sandbox.
+	if _, ok := e.account.(*credentials.ConsoleSync); ok {
+		_ = e.account.Close()
+		e.account = nil
+	}
 	if e.unregisterLimits != nil {
 		e.unregisterLimits()
 		e.unregisterLimits = nil
@@ -269,6 +285,10 @@ func (e *Executor) Disconnect() {
 		_ = e.driver.Close()
 		e.driver = nil
 	}
+}
+
+func (e *Executor) Disconnect() {
+	e.closeDriver()
 	if e.account != nil {
 		_ = e.account.Close()
 		e.account = nil
@@ -280,8 +300,11 @@ func (e *Executor) Disconnect() {
 }
 func (e *Executor) Run(ctx context.Context) {
 	defer e.Disconnect()
+	retryingGuest := false
 	for ctx.Err() == nil {
+		started := e.now()
 		err := e.Tick(ctx)
+		reconnect := false
 		if err != nil {
 			if f, ok := errors.AsType[*harness.ExecutionError](err); ok {
 				if saveErr := e.failure(ctx, f); saveErr != nil && ctx.Err() == nil {
@@ -296,24 +319,133 @@ func (e *Executor) Run(ctx context.Context) {
 					observation = "uncertain"
 				}
 				_ = e.observation(ctx, observation)
-				e.Disconnect()
+				reconnect = true
 			} else if ctx.Err() == nil {
 				slog.WarnContext(ctx, "Session tick failed", "session_id", e.ID, "error_type", diagnostic.Describe(err))
 			}
 		}
-		record, _, readErr := e.read(ctx)
-		if readErr == nil && !record.SlotReserved {
-			return
+		record, run, readErr := e.read(ctx)
+		delay := e.Store.Settings.WorkerPoll
+		deadline, cancelling := e.retirementDeadline(run)
+		retryGuest := reconnect && readErr == nil && cancelling && e.sandbox != nil && record.SandboxID != nil
+		if retryGuest {
+			e.closeDriver()
+			// Retry transient reads in place. If the endpoint stays stale
+			// after grace, try a bounded refresh without losing the handle.
+			if retryingGuest && !started.Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
+				e.refreshGuest(ctx, *record.SandboxID, deadline.Sub(e.now()))
+			}
+		} else if reconnect {
+			e.Disconnect()
+		}
+		retryingGuest = retryGuest
+		if readErr == nil {
+			if !record.SlotReserved {
+				return
+			}
+			if run != nil && run.ExecutionStartedAt != nil && run.CancelRequestedAt != nil && run.CancelAttemptedAt == nil && run.AgentStatus == nil {
+				delay = min(delay, time.Second)
+			}
+			if cancelling {
+				// Retry a failed retirement write even after the guest deadline.
+				delay = min(delay, time.Second)
+				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); started.Before(grace) {
+					deadline = grace
+				}
+				if started.Before(deadline) {
+					remaining := deadline.Sub(e.now())
+					delay = min(delay, remaining)
+					if err != nil {
+						// Leave time for a retry without spinning near expiry.
+						delay = min(delay, max(50*time.Millisecond, remaining/2))
+					}
+				}
+			} else if err == nil && run == nil && record.SandboxState == "deleting" && e.settleRetryAt.IsZero() {
+				// Send the queued deletion immediately, even with a long poll.
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(e.Store.Settings.WorkerPoll):
+		case <-time.After(delay):
 		}
 	}
 }
-func (e *Executor) Tick(ctx context.Context) error {
-	err := e.tick(ctx)
+
+func (e *Executor) refreshGuest(ctx context.Context, id string, remaining time.Duration) {
+	if remaining <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, min(time.Second, remaining/4))
+	defer cancel()
+	if box, err := e.Platform.Connect(ctx, id, sandboxLeaseTimeout); err == nil {
+		e.Disconnect()
+		e.sandbox = box
+	}
+}
+
+func (e *Executor) retirementDeadline(run *store.RunRecord) (time.Time, bool) {
+	if run == nil || run.CancelAttemptedAt == nil || run.AgentStatus != nil || run.ExecutionStartedAt == nil {
+		return time.Time{}, false
+	}
+	limit := max(2*time.Minute, e.Store.Settings.CancelGrace+time.Minute)
+	return run.CancelAttemptedAt.Add(limit), true
+}
+
+// One budget covers guest I/O and any follow-up sandbox lookup in this tick.
+// The parent worker context stays available to commit retirement on expiry.
+type cancellationWindow struct {
+	ioCtx             context.Context
+	streamOwnsContext bool
+	cancel            context.CancelFunc
+	deadline          time.Time
+	runID             uuid.UUID
+}
+
+func (e *Executor) checkCancellation(ctx context.Context, w *cancellationWindow, run *store.RunRecord) error {
+	if w.cancel != nil || run.ExecutionStartedAt == nil || run.AgentStatus != nil {
+		return nil
+	}
+	if err := e.beginCancellation(ctx, run); err != nil {
+		return err
+	}
+	if deadline, ok := e.retirementDeadline(run); ok {
+		w.deadline, w.runID = deadline, run.ID
+		now := e.now()
+		// Reserve the rest of the window for process kill and recovery.
+		if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); now.Before(grace) {
+			deadline = grace
+		} else if remaining := deadline.Sub(now); remaining > 0 && e.sandbox != nil {
+			// A stalled guest must leave time for a fresh connection.
+			deadline = now.Add(min(remaining, 10*time.Second, max(100*time.Millisecond, remaining/3)))
+		}
+		w.ioCtx, w.cancel = context.WithTimeout(ctx, deadline.Sub(now))
+	}
+	return nil
+}
+
+func (e *Executor) Tick(ctx context.Context) (err error) {
+	w := cancellationWindow{ioCtx: ctx}
+	defer func() {
+		if w.cancel != nil {
+			if !w.streamOwnsContext {
+				w.cancel()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if !e.now().Before(w.deadline) {
+				err = e.retireSandbox(ctx, w.runID)
+				return
+			}
+			// Failure to attach does not prove that the agent stopped.
+			if failure, ok := errors.AsType[*harness.ExecutionError](err); ok && failure.Code != "sandbox_lost" {
+				err = diagnostic.With(harness.ErrUncertain, diagnostic.Capture(err))
+			}
+		}
+	}()
+	err = e.tick(ctx, &w)
 	if errors.Is(err, errProvisionWait) {
 		return nil
 	}
@@ -324,14 +456,22 @@ func (e *Executor) Tick(ctx context.Context) error {
 		return err
 	}
 	if errors.Is(err, harness.ErrNotFound) {
-		r, _, readErr := e.read(ctx)
+		r, active, readErr := e.read(ctx)
 		if readErr != nil {
 			return readErr
+		}
+		if active != nil {
+			if checkErr := e.checkCancellation(ctx, &w, active); checkErr != nil {
+				return checkErr
+			}
+			if w.ioCtx.Err() != nil {
+				return w.ioCtx.Err()
+			}
 		}
 		if r.SandboxID == nil {
 			return harness.FailureCause("environment_unavailable", "Sandbox template is unavailable.", err)
 		}
-		_, infoErr := e.Platform.Info(ctx, *r.SandboxID)
+		_, infoErr := e.Platform.Info(w.ioCtx, *r.SandboxID)
 		if errors.Is(infoErr, harness.ErrNotFound) {
 			return harness.FailureCause("sandbox_lost", "Sandbox is no longer available.", err)
 		}
@@ -373,11 +513,14 @@ func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, 
 	})
 }
 
-func (e *Executor) tick(ctx context.Context) (err error) {
+func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) {
 	record, run, err := e.read(ctx)
 	defer func() { err = e.bindFailure(err, record, run) }()
 	if err != nil {
 		return err
+	}
+	if e.graceCancel != nil && (run == nil || run.ID != e.driverRunID || run.AgentStatus != nil || run.CancelAttemptedAt == nil || !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace))) {
+		e.closeDriver()
 	}
 	if run == nil {
 		if !record.SlotReserved {
@@ -461,7 +604,15 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 
 		return e.cancelRun(ctx, record, *run)
 	}
-	if err := e.ensureSandbox(ctx, &record, run); err != nil {
+	// Recheck after each read: the deadline or an API cancellation may
+	// arrive during reconnect, attachment or snapshot reconciliation.
+	if err := e.checkCancellation(ctx, w, run); err != nil {
+		return err
+	}
+	if w.ioCtx.Err() != nil {
+		return w.ioCtx.Err()
+	}
+	if err := e.ensureSandbox(w.ioCtx, &record, run); err != nil {
 		return err
 	}
 	record, run, err = e.read(ctx)
@@ -488,58 +639,38 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 			}
 		}
 	}
-	if run.DeadlineAt != nil && !time.Now().Before(*run.DeadlineAt) && run.CancelRequestedAt == nil {
-		if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-			current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-			if err != nil {
-				return err
-			}
-			if current.Status.Terminal() || current.CancelRequestedAt != nil {
-				return nil
-			}
-			current.CancelRequestedAt = new(time.Now().UTC())
-			current.StopReason = new("run_timeout")
-			current.Status = session.Cancelling
-			return store.PublishRun(ctx, tx, r, &current)
-		}); err != nil {
-			return err
-		}
-		record, run, err = e.read(ctx)
+	if err := e.checkCancellation(ctx, w, run); err != nil {
+		return err
+	}
+	stopped := false
+	if run.CancelAttemptedAt != nil {
+		stopped, err = e.processStopped(ctx, e.Store.Pool, run.ID)
 		if err != nil {
 			return err
 		}
-		if run == nil {
-			return nil
-		}
 	}
-	if run.CancelRequestedAt != nil {
-		if run.CancelAttemptedAt == nil {
-			if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-				current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-				if err != nil {
-					return err
-				}
-				if current.CancelAttemptedAt == nil {
-					current.CancelAttemptedAt = new(time.Now().UTC())
-				}
-				run.CancelAttemptedAt = current.CancelAttemptedAt
-				return store.PublishRun(ctx, tx, r, &current)
-			}); err != nil {
+	if stopped || (run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace))) {
+		if !stopped {
+			if err := e.forceStop(ctx, w.ioCtx, record, *run); err != nil {
 				return err
 			}
 		}
-		if !time.Now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
-			if err := e.forceStop(ctx, record, *run); err != nil {
-				return err
-			}
-			return e.ensureHarness(ctx, &record, run)
-		}
+		// Once the process is gone, account setup cannot affect the stop.
+		driver := e.NewDriver(e.sandbox, record, run.ID, session.Credentials{})
+		defer func() { _ = driver.Close() }()
+		return e.recoverDead(ctx, w.ioCtx, record, *run, driver)
 	}
-	if err := e.ensureHarness(ctx, &record, run); err != nil {
+	openingDuringGrace := w.cancel != nil && e.driver == nil
+	if err := e.ensureHarness(ctx, w.ioCtx, &record, run); err != nil {
 		return err
 	}
 	if e.driver == nil {
 		return nil
+	}
+	if openingDuringGrace {
+		// Codex needs a second read on the same stream to confirm an
+		// empty interruption. Its attachment still expires at grace.
+		e.graceCancel, w.streamOwnsContext = w.cancel, true
 	}
 	record, run, err = e.read(ctx)
 	if err != nil || run == nil {
@@ -555,8 +686,18 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := e.checkCancellation(ctx, w, run); err != nil {
+		return err
+	}
+	// A stalled history read must not consume the interrupt opportunity.
+	interrupted := run.CancelRequestedAt != nil && (run.NativeTurnID != nil || record.Configuration.Harness == "opencode")
+	if interrupted {
+		if err := e.cancelRun(w.ioCtx, record, *run); err != nil {
+			return err
+		}
+	}
 	if dispatched {
-		if err := e.refresh(ctx, record); err != nil {
+		if err := e.refresh(ctx, w.ioCtx, record); err != nil {
 			return err
 		}
 	} else {
@@ -569,16 +710,25 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	if run.Status == session.Finalizing {
 		return e.finalizeRun(ctx, record, *run)
 	}
-	if run.CancelRequestedAt != nil {
-		err = e.cancelRun(ctx, record, *run)
-	} else {
-		err = e.send(ctx, record, *run)
-	}
-	if err != nil {
+	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
+	if run.CancelRequestedAt == nil {
+		if err := e.send(ctx, record, run); err != nil {
+			return err
+		}
+	}
+	// The locked dispatch check can be the first to observe cancellation.
+	if !interrupted && run.CancelRequestedAt != nil && run.ExecutionStartedAt != nil {
+		if err := e.checkCancellation(ctx, w, run); err != nil {
+			return err
+		}
+		if err := e.cancelRun(w.ioCtx, record, *run); err != nil {
+			return err
+		}
+	}
 	if e.account != nil {
-		e.account.Sync(ctx, false)
+		e.account.Sync(w.ioCtx, false)
 	}
 	return nil
 }

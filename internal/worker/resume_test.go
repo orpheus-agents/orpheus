@@ -94,7 +94,7 @@ func TestResumeRetrySurvivesRestart(t *testing.T) {
 				if v.Status != session.Running || p.starts != 2 || resumeOperation(t, s, a).Status != "confirmed" {
 					t.Fatal(v)
 				}
-				now = o.DeadlineAt.Add(time.Hour)
+				now = o.DeadlineAt.Add(time.Second) // Past resume, within the run deadline.
 				e.Disconnect()
 				tick(t, e)
 				v, err = s.Run(t.Context(), a.SessionID, a.RunID)

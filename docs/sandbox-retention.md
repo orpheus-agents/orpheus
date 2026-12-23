@@ -19,6 +19,38 @@ with `sandbox_lost`. Replaying an accepted idempotency key still returns the
 original acceptance. Deploy connectors that handle `deleting` and `deleted`
 reusable sessions before deploying this worker version.
 
+## Unresponsive agents during cancellation
+
+The worker records the first attempt to stop a running agent before reconnecting
+to its sandbox. It requests an interrupt and, after `CANCEL_GRACE_SECONDS`
+(default 30), tries to kill the process. If it still cannot confirm the stop
+after two minutes, it retires the sandbox. A longer grace period extends this
+limit to at least one minute beyond the grace period. Restarts do not reset it.
+
+An attachment or history error does not prove that the agent stopped. The
+worker checks for a concurrent cancellation under the session lock before
+recording an execution failure. During cancellation, the worker continues
+to process termination even if it cannot open the account or read live history.
+When the turn is known, the worker sends the interrupt before refreshing
+history. The worker journals process absence separately from the outcome.
+A recovered completed turn has no cancellation method. The worker retries
+transient history errors within the remaining time without opening the account.
+The worker keeps the guest connection when it closes the agent stream
+and its OpenCode credential synchronizer. After repeated failures past
+grace, it tries to reconnect within the remaining time. It replaces the
+connection only on success. A confirmed stop keeps guest access for
+final credential sync and pause even when history recovery times out.
+
+Conflicting history or an expired recovery window blocks continuation but
+preserves the reusable sandbox. Final account sync remains part of cleanup.
+
+Retirement records `cancelled` with the original stop reason and method `forced`.
+It skips the final hook and credential sync, blocks new runs and schedules
+deletion even for reusable sandboxes. Local files are lost. Recorded history
+remains available. The process may still run while deletion is pending.
+The worker retries deletion directly through AgentBox without reconnecting
+and holds the capacity slot until deletion or absence is confirmed.
+
 ## Resuming a sandbox for a new run
 
 The worker gives the first connection to an existing sandbox the same time

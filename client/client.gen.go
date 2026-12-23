@@ -1903,7 +1903,7 @@ type Run struct {
 	SessionID        openapi_types.UUID `json:"session_id"`
 	Status           RunStatus          `json:"status"`
 
-	// StopMethod How cancellation stopped agent execution. Null until confirmed, or if the run was cancelled before the first dispatch attempt, including user-requested cancellation.
+	// StopMethod Cancellation method. Null before a method is recorded or when cancelled before the first dispatch attempt. Forced cancellation may retire an unresponsive sandbox while its process is still running. In that case the sandbox moves from deleting to deleted once AgentBox confirms deletion or absence.
 	StopMethod *RunStopMethod `json:"stop_method"`
 	StopReason *RunStopReason `json:"stop_reason"`
 
