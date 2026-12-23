@@ -504,7 +504,7 @@ func TestProvisionConnectBackoffAndAdoption(t *testing.T) {
 	if !result.Adopted || r.starts != 1 {
 		t.Fatal("not adopted", result)
 	}
-	now = now.Add(time.Hour)
+	now = o.DeadlineAt.Add(time.Second) // Past provisioning, within the run deadline.
 	e.Disconnect()
 	tick(t, e)
 	view, err := s.Run(t.Context(), a.SessionID, a.RunID)
