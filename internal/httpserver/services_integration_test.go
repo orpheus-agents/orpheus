@@ -223,6 +223,12 @@ func TestServicePages(t *testing.T) {
 	if p := get("?code=svc-01&code=svc-52&cursor=" + *filtered.NextCursor); len(p.Items) != 1 || p.Items[0].Code != "svc-52" {
 		t.Fatal(p)
 	}
+	for _, q := range []string{"?code=%ZZ", "?search=%ZZ", "?cursor=%ZZ", "?code=svc-01&code=%ZZ", "?search=a;b"} {
+		raw := externalRequest(t, server, "GET", path+q, "", "", 422)
+		if !strings.Contains(string(raw), "validation_error") {
+			t.Fatal(string(raw))
+		}
+	}
 	for _, q := range []string{"?search=+", "?code=svc-01&search=x", "?code=UP", "?code=ab&code=ab", "?limit=201", "?limit=0", "?limit=1&limit=2", "?cursor=bad", next + "&search=svc", "?cursor=" + *filtered.NextCursor} {
 		raw := externalRequest(t, server, "GET", path+q, "", "", 422)
 		if strings.Contains(q, "cursor=") && !strings.Contains(string(raw), "invalid_cursor") {

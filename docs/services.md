@@ -109,8 +109,10 @@ writes by older versions. Migration 44 moves selections and converts events.
 3. Start only the updated API with the credential store TOML and the keys
    described above. Keep admission closed to clients.
 4. Create the required services through the API. Migration 44 preserves
-   selection codes but leaves the catalog empty. Verify the codes with
-   `GET /api/v1/services` before workers pick up queued runs.
+   selection codes but leaves the catalog empty. Before workers pick up
+   queued runs, check groups of up to 50 distinct codes using
+   `GET /api/v1/services?code=gitlab&code=grafana&limit=50`. Compare the
+   codes in `items` with each requested group. Create any missing services.
 5. Start the broker if used, then the workers. Resume incoming work.
 
 To downgrade, stop all three processes. With an empty catalog, run
