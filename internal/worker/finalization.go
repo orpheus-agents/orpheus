@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"path"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,14 +16,17 @@ import (
 
 // Limit each stop attempt. Allow a retry during each of TERM, KILL and
 // result collection plus a poll before each transition.
-const finalHookAttempt = 2 * time.Second
+const (
+	finalHookConnect = 2 * time.Second
+	finalHookAttempt = 4 * time.Second
+)
 
 // A running script can still publish its result during TERM and KILL.
 // Bound the entire stop sequence even when the first guest read always fails.
 func (e *Executor) finalizationEnd(h store.HookExecution) time.Time {
 	end := *h.DeadlineAt
 	if h.Status == "running" {
-		end = end.Add(e.Store.Settings.CancelGrace + hookKillResultWait + 3*(finalHookAttempt+time.Second))
+		end = end.Add(e.Store.Settings.CancelGrace + hookKillResultWait + 3*(finalHookConnect+finalHookAttempt+time.Second))
 	}
 	return end
 }
@@ -34,7 +38,7 @@ func (e *Executor) finalHookBudget(h store.HookExecution, now time.Time) time.Du
 		return h.DeadlineAt.Sub(now)
 	}
 	left := e.finalizationEnd(h).Sub(now)
-	return min(left, finalHookAttempt)
+	return min(left, finalHookConnect+finalHookAttempt)
 }
 
 func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
@@ -59,13 +63,32 @@ func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, 
 				return nil
 			})
 		}
-		remaining := e.finalHookBudget(*h, e.now())
+		now := e.now()
+		stopping := h.Status == "running" && !now.Before(*h.DeadlineAt)
+		remaining := e.finalHookBudget(*h, now)
+		if stopping && h.CancelAttemptedAt == nil {
+			// Claim the first recovery observation before guest I/O. If the
+			// worker was down for the entire stop window, collect a published
+			// result once. Restarts cannot extend an exhausted window.
+			claim, err := e.operation(ctx, "after_run_recovery", &run.ID, nil, nil)
+			if err != nil {
+				return err
+			}
+			if claim.Status == "pending" {
+				if err := e.opStatus(ctx, claim.ID, "confirmed", nil); err != nil {
+					return err
+				}
+				if remaining <= 0 {
+					e.recoverFinalResult(ctx, record, run, *h)
+				}
+			}
+		}
 		if remaining <= 0 {
 			return e.finishFinalization(ctx, run.ID)
 		}
 		guest, cancel := context.WithTimeout(ctx, remaining)
 		defer cancel()
-		done, err := e.advanceFinalHook(guest, record, run)
+		done, err := e.advanceFinalHook(guest, record, run, stopping)
 		// Tick's generic absence check has no finalization deadline.
 		if errors.Is(err, harness.ErrNotFound) && record.SandboxID != nil {
 			_, infoErr := e.Platform.Info(guest, *record.SandboxID)
@@ -84,9 +107,36 @@ func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, 
 	return e.finishFinalization(ctx, run.ID)
 }
 
-func (e *Executor) advanceFinalHook(ctx context.Context, record store.SessionRecord, run store.RunRecord) (bool, error) {
-	if err := e.ensureSandbox(ctx, &record, &run); err != nil {
+func (e *Executor) recoverFinalResult(ctx context.Context, record store.SessionRecord, run store.RunRecord, h store.HookExecution) {
+	if record.Workspace == nil || record.SandboxID == nil {
+		return
+	}
+	guest, cancel := context.WithTimeout(ctx, finalHookConnect+finalHookAttempt)
+	defer cancel()
+	if err := e.ensureSandbox(guest, &record, &run); err != nil {
+		return
+	}
+	raw, found, err := e.sandboxFile(guest, path.Join(hookDir(record, h.ID), "result.json"))
+	if err == nil && found {
+		// finishFinalization re-reads the committed result even if cleanup failed.
+		_ = e.finishHookFromFile(guest, record, run, h, h.Name, raw)
+	}
+}
+
+func (e *Executor) advanceFinalHook(ctx context.Context, record store.SessionRecord, run store.RunRecord, stopping bool) (bool, error) {
+	connect := ctx
+	if stopping {
+		var cancel context.CancelFunc
+		connect, cancel = context.WithTimeout(ctx, finalHookConnect)
+		defer cancel()
+	}
+	if err := e.ensureSandbox(connect, &record, &run); err != nil {
 		return false, err
+	}
+	if stopping {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, finalHookAttempt)
+		defer cancel()
 	}
 	if err := e.preparePaths(ctx, &record); err != nil {
 		return false, err

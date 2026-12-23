@@ -351,3 +351,96 @@ func TestFinalizationRetriesStalledStop(t *testing.T) {
 		t.Fatal(box.signals, err)
 	}
 }
+
+func TestFinalizationCollectsPublishedResultAfterDowntime(t *testing.T) {
+	ctx := t.Context()
+	s, box, a, e := setupHooks(t, true, false)
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	complete(box.remote)
+	tickUntil(t, e, func() bool { return len(box.invoked) == 3 })
+	e.Disconnect()
+	h, err := s.Hook(ctx, a.RunID, "after_run")
+	if err != nil || h.Status != "running" {
+		t.Fatal(h, err)
+	}
+	replacement := executor(a.SessionID, s, box.remote)
+	replacement.Platform = box
+	replacement.clock = func() time.Time { return e.finalizationEnd(*h).Add(time.Hour) }
+	t.Cleanup(replacement.Disconnect)
+	tick(t, replacement)
+	tick(t, replacement)
+	run, err := s.Run(ctx, a.SessionID, a.RunID)
+	if err != nil || run.Status != session.Completed || run.Hooks[2].OutputCompleteness != "complete" || len(box.invoked) != 3 || box.deletes != 0 || box.pauses != 1 {
+		t.Fatal("lost published result after downtime", run, err)
+	}
+}
+
+type slowStopGuest struct {
+	*hookRemote
+	terms int
+}
+
+func (b *slowStopGuest) Connect(ctx context.Context, id string, d time.Duration) (harness.Sandbox, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(1400 * time.Millisecond):
+	}
+	_, err := b.hookRemote.Connect(ctx, id, d)
+	return b, err
+}
+func (b *slowStopGuest) Read(ctx context.Context, name string) (io.ReadCloser, error) {
+	if strings.HasSuffix(name, "/started.json") {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(800 * time.Millisecond):
+		}
+	}
+	return b.hookRemote.Read(ctx, name)
+}
+func (b *slowStopGuest) Run(ctx context.Context, cmd string) ([]byte, error) {
+	if strings.HasPrefix(cmd, "kill -TERM") {
+		b.terms++
+		if b.terms == 1 {
+			return nil, context.DeadlineExceeded
+		}
+	}
+	return b.hookRemote.Run(ctx, cmd)
+}
+
+func TestFinalizationRetriesTermAfterSlowReconnect(t *testing.T) {
+	s, box, a, e := setupHooks(t, true, false)
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	box.autoResult = false
+	complete(box.remote)
+	tickUntil(t, e, func() bool { return len(box.invoked) == 3 })
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	s.Settings.CancelGrace = time.Second
+	if err := s.ChangeHook(ctx, a.SessionID, a.RunID, "after_run", func(h *store.HookExecution, _ *store.RunRecord) error {
+		dir := path.Join("/home/template/.orpheus/hooks", h.ID.String())
+		box.files[path.Join(dir, "started.json")], _ = json.Marshal(hookStarted{Attempt: 1, OperationID: h.ID.String(), WrapperPID: 200, HookPID: new(201)})
+		box.processes = append(box.processes, harness.Process{PID: 200, Env: map[string]string{"ORPHEUS_HOOK_OPERATION_ID": h.ID.String()}})
+		h.DeadlineAt = new(time.Now().Add(-time.Millisecond))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := &slowStopGuest{hookRemote: box}
+	e.Platform = b
+	e.sandbox = b
+	if err := e.Tick(ctx); !errors.Is(err, context.DeadlineExceeded) || b.terms != 1 {
+		t.Fatal(b.terms, err)
+	}
+	e.Disconnect()
+	tick(t, e)
+	if b.terms != 2 || len(box.signals) != 1 || !strings.Contains(box.signals[0], "-TERM") {
+		t.Fatal(b.terms, box.signals)
+	}
+	time.Sleep(time.Second)
+	tick(t, e)
+	if len(box.signals) != 2 || !strings.Contains(box.signals[1], "-KILL") {
+		t.Fatal(box.signals)
+	}
+}

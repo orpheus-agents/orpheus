@@ -49,6 +49,7 @@ type Executor struct {
 	timeoutRunID     uuid.UUID
 	runnerReady      bool
 	hookTermSent     uuid.UUID
+	hookTermUntil    time.Time
 	clock            func() time.Time
 	redactor         *diagnostic.Redactor
 }
@@ -295,7 +296,9 @@ func (e *Executor) Disconnect() {
 	}
 	e.sandbox = nil
 	e.runnerReady = false
-	e.hookTermSent = uuid.Nil
+	if e.hookTermUntil.IsZero() {
+		e.hookTermSent = uuid.Nil
+	}
 	e.redactor = new(diagnostic.Redactor)
 }
 func (e *Executor) Run(ctx context.Context) {

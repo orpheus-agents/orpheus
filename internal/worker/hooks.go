@@ -462,12 +462,26 @@ func (e *Executor) observeHook(ctx context.Context, record store.SessionRecord, 
 		}
 		h = *current
 	}
-	if time.Now().Before(h.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
+	grace := h.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)
+	if name == "after_run" && started != nil && started.HookPID != nil && h.KillAttemptedAt == nil && e.Store.Settings.CancelGrace > 0 {
+		// Reconnect and retry an unacknowledged TERM even with short grace.
+		// Leave the rest of the absolute stop budget for KILL and output.
+		if e.hookTermSent != h.ID {
+			grace = grace.Add(finalHookAttempt + finalHookConnect + time.Second)
+		} else {
+			grace = e.hookTermUntil
+		}
+	}
+	if time.Now().Before(grace) {
 		if started != nil && started.HookPID != nil && e.hookTermSent != h.ID {
 			if _, err := e.sandbox.Run(ctx, fmt.Sprintf("kill -TERM %d 2>/dev/null || true", *started.HookPID)); err != nil {
 				return err
 			}
 			e.hookTermSent = h.ID
+			e.hookTermUntil = time.Time{}
+			if name == "after_run" {
+				e.hookTermUntil = time.Now().Add(e.Store.Settings.CancelGrace)
+			}
 		}
 		return nil
 	}
