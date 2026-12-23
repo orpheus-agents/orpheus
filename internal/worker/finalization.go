@@ -13,12 +13,16 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
+// Limit each stop attempt. Allow a retry during each of TERM, KILL and
+// result collection plus a poll before each transition.
+const finalHookAttempt = 2 * time.Second
+
 // A running script can still publish its result during TERM and KILL.
 // Bound the entire stop sequence even when the first guest read always fails.
 func (e *Executor) finalizationEnd(h store.HookExecution) time.Time {
 	end := *h.DeadlineAt
 	if h.Status == "running" {
-		end = end.Add(e.Store.Settings.CancelGrace + hookKillResultWait + 3*e.Store.Settings.WorkerPoll)
+		end = end.Add(e.Store.Settings.CancelGrace + hookKillResultWait + 3*(finalHookAttempt+time.Second))
 	}
 	return end
 }
@@ -30,7 +34,7 @@ func (e *Executor) finalHookBudget(h store.HookExecution, now time.Time) time.Du
 		return h.DeadlineAt.Sub(now)
 	}
 	left := e.finalizationEnd(h).Sub(now)
-	return min(left, 5*time.Second, max(100*time.Millisecond, left/3))
+	return min(left, finalHookAttempt)
 }
 
 func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
@@ -103,7 +107,12 @@ func (e *Executor) finishFinalization(ctx context.Context, rid uuid.UUID) error 
 		if err != nil {
 			return err
 		}
-		if h.Status == "pending" || h.Status == "running" {
+		// A timed-out Start reserves a running attempt before the RPC.
+		// Without a confirmed script start or a result, a late process
+		// could still start in a sandbox returned to the session.
+		unconfirmed := h.StartedAttempt == nil && h.Error != nil && h.Error.Code == "hook_timeout" && h.OutputCompleteness == "unavailable"
+		expired := h.Status == "pending" || h.Status == "running"
+		if expired {
 			if h.DeadlineAt == nil || e.now().Before(e.finalizationEnd(h)) {
 				return nil
 			}
@@ -114,10 +123,10 @@ func (e *Executor) finishFinalization(ctx context.Context, rid uuid.UUID) error 
 			if err := store.SaveHook(ctx, tx, h); err != nil {
 				return err
 			}
-			if r.SandboxID != nil {
-				if err := e.queueSandboxDeletion(ctx, tx, r, rid); err != nil {
-					return err
-				}
+		}
+		if (expired || unconfirmed) && r.SandboxID != nil {
+			if err := e.queueSandboxDeletion(ctx, tx, r, rid); err != nil {
+				return err
 			}
 		}
 		status, problem := *run.AgentStatus, run.AgentError

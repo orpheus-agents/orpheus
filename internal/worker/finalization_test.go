@@ -275,3 +275,79 @@ func TestFinalizationStallLeavesTimeToStop(t *testing.T) {
 		t.Fatal(run, err)
 	}
 }
+
+type stalledStart struct{ *hookRemote }
+
+func (b *stalledStart) Start(ctx context.Context, _ string, _ map[string]string, _ string) (harness.Stream, int, error) {
+	<-ctx.Done()
+	return nil, 0, ctx.Err()
+}
+
+func TestFinalizationUnconfirmedLaunchIsDeleted(t *testing.T) {
+	s, box, a, e := setupHooks(t, true, false)
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := e.failure(ctx, &harness.ExecutionError{Code: "harness_failed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ChangeHook(ctx, a.SessionID, a.RunID, "after_run", func(h *store.HookExecution, _ *store.RunRecord) error {
+		h.DeadlineAt = new(time.Now().Add(350 * time.Millisecond))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.sandbox = &stalledStart{box}
+	if err := e.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.Disconnect()
+	s.Settings.CancelGrace = 0
+	tick(t, e)
+	if err := s.ChangeHook(ctx, a.SessionID, a.RunID, "after_run", func(h *store.HookExecution, _ *store.RunRecord) error {
+		if h.StartAttempts != 1 || h.KillAttemptedAt == nil {
+			t.Fatal("missing launch or stop attempt")
+		}
+		h.KillAttemptedAt = new(time.Now().Add(-hookKillResultWait))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	tick(t, e)
+	run, err := s.Run(ctx, a.SessionID, a.RunID)
+	if err != nil || run.Hooks[2].Error.Code != "hook_timeout" || box.deletes != 1 || box.pauses != 0 || len(box.invoked) != 2 {
+		t.Fatal(run, err)
+	}
+}
+
+func TestFinalizationRetriesStalledStop(t *testing.T) {
+	s, box, a, e := setupHooks(t, true, false)
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	box.autoResult = false
+	complete(box.remote)
+	tickUntil(t, e, func() bool { return len(box.invoked) == 3 })
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	s.Settings.CancelGrace = 300 * time.Millisecond
+	s.Settings.WorkerPoll = 50 * time.Millisecond
+	h, err := s.Hook(ctx, a.RunID, "after_run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := path.Join("/home/template/.orpheus/hooks", h.ID.String())
+	box.files[path.Join(dir, "started.json")], _ = json.Marshal(hookStarted{Attempt: 1, OperationID: h.ID.String(), WrapperPID: 200, HookPID: new(201)})
+	box.processes = append(box.processes, harness.Process{PID: 200, Env: map[string]string{"ORPHEUS_HOOK_OPERATION_ID": h.ID.String()}})
+	if err := s.ChangeHook(ctx, a.SessionID, a.RunID, h.Name, func(h *store.HookExecution, _ *store.RunRecord) error {
+		h.DeadlineAt = new(time.Now().Add(-time.Millisecond))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.sandbox = &stalledRead{box}
+	e.Run(ctx)
+	run, err := s.Run(ctx, a.SessionID, a.RunID)
+	if err != nil || run.Status != session.Failed || run.Error.Code != "hook_timeout" || len(box.signals) != 2 || !strings.Contains(box.signals[0], "-TERM") || !strings.Contains(box.signals[1], "-KILL") || box.pauses != 1 || box.deletes != 0 {
+		t.Fatal(box.signals, err)
+	}
+}

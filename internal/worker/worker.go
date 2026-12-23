@@ -348,6 +348,7 @@ func (e *Executor) Run(ctx context.Context) {
 				delay = min(delay, time.Second)
 			}
 			if run != nil && run.Status == session.Finalizing {
+				delay = min(delay, time.Second)
 				// The transition may have happened in failure handling. Do not
 				// spend a short hook budget sleeping before the first attempt.
 				if finalizing != run.ID {
