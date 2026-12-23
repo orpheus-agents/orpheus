@@ -35,6 +35,12 @@ When the turn is known, the worker sends the interrupt before refreshing
 history. The worker journals process absence separately from the outcome.
 A recovered completed turn has no cancellation method. The worker retries
 transient history errors within the remaining time without opening the account.
+The worker keeps the guest connection when it closes the agent stream
+and its OpenCode credential synchronizer. After repeated failures past
+grace, it tries to reconnect within the remaining time. It replaces the
+connection only on success. A confirmed stop keeps guest access for
+final credential sync and pause even when history recovery times out.
+
 Conflicting history or an expired recovery window blocks continuation but
 preserves the reusable sandbox. Final account sync remains part of cleanup.
 

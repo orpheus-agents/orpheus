@@ -270,7 +270,7 @@ func TestCancellationExpiresDuringIO(t *testing.T) {
 			defer cancel()
 			if phase == "poll" {
 				e.Run(watchdog)
-				if box.resumes != 1 || box.deletes != 1 {
+				if box.resumes < 1 || box.deletes != 1 || watchdog.Err() != nil {
 					t.Fatal(box.resumes, box.deletes)
 				}
 			} else if err := e.Tick(watchdog); err != nil {
@@ -679,5 +679,63 @@ func TestCancellationCommitsSnapshotAfterGrace(t *testing.T) {
 	v, err := s.Run(ctx, a.SessionID, a.RunID)
 	if err != nil || v.Status != session.Completed || v.FinalMessage == nil || v.FinalMessage.Text != "DONE" {
 		t.Fatal(v, err)
+	}
+}
+
+func TestCancellationRefreshesStaleGuest(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	e.sandbox = stalledProcesses{box}
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e.Run(ctx)
+	if box.resumes != 1 || len(box.killed) != 1 || box.pauses != 1 || box.deletes != 0 {
+		t.Fatal(box.resumes, box.killed, box.pauses, box.deletes)
+	}
+}
+
+func TestCancellationKeepsGuestForPauseAfterHistoryExpires(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	e.Platform = &provisionRemote{remote: box, connectError: harness.ErrUncertain}
+	box.snapshotError = harness.ErrUncertain
+	if err := e.Tick(t.Context()); !errors.Is(err, harness.ErrUncertain) {
+		t.Fatal(err)
+	}
+	e.clock = func() time.Time { return time.Now().Add(3 * time.Minute) }
+	tick(t, e)
+	tick(t, e)
+	record, _, err := s.Read(t.Context(), a.SessionID)
+	if err != nil || record.SlotReserved || record.SandboxState != "unavailable" || box.pauses != 1 || box.deletes != 0 {
+		t.Fatal(record.SlotReserved, record.SandboxState, box.pauses, box.deletes, err)
+	}
+}
+
+func TestCancellationClosesConsoleSyncWithDriver(t *testing.T) {
+	s, box, a, e := setup(t)
+	tick(t, e)
+	if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e)
+	e.account = &credentials.ConsoleSync{}
+	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	tick(t, e)
+	if e.driver != nil || e.account != nil || e.sandbox == nil {
+		t.Fatal("console sync outlived its driver or guest was discarded")
+	}
+	tick(t, e)
+	if box.pauses != 1 {
+		t.Fatal(box.pauses)
 	}
 }

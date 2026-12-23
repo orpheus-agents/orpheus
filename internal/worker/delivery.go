@@ -268,7 +268,6 @@ func (e *Executor) recordCancellation(ctx context.Context, tx pgx.Tx, r *store.S
 // Retire the sandbox and finish the run atomically. A sending deletion is
 // retried directly through AgentBox, without a final sync inside the guest.
 func (e *Executor) retireSandbox(ctx context.Context, rid uuid.UUID) error {
-	e.Disconnect()
 	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
 		run, err := store.GetRun(ctx, tx, e.ID, rid)
 		if err != nil {

@@ -266,6 +266,12 @@ func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error
 	return diagnostic.With(err, fields)
 }
 func (e *Executor) closeDriver() {
+	// OpenCode exports credentials over this stream. Final sync can
+	// reopen the console or export offline using the retained sandbox.
+	if _, ok := e.account.(*credentials.ConsoleSync); ok {
+		_ = e.account.Close()
+		e.account = nil
+	}
 	if e.unregisterLimits != nil {
 		e.unregisterLimits()
 		e.unregisterLimits = nil
@@ -289,6 +295,7 @@ func (e *Executor) Disconnect() {
 }
 func (e *Executor) Run(ctx context.Context) {
 	defer e.Disconnect()
+	retryingGuest := false
 	for ctx.Err() == nil {
 		started := e.now()
 		err := e.Tick(ctx)
@@ -314,15 +321,19 @@ func (e *Executor) Run(ctx context.Context) {
 		}
 		record, run, readErr := e.read(ctx)
 		delay := e.Store.Settings.WorkerPoll
-		if reconnect {
-			// Keep the guest endpoint throughout cancellation. A fresh
-			// control-plane connection may be unavailable even after a kill.
-			if _, cancelling := e.retirementDeadline(run); readErr == nil && cancelling && !errors.Is(err, harness.ErrNotFound) {
-				e.closeDriver()
-			} else {
-				e.Disconnect()
+		deadline, cancelling := e.retirementDeadline(run)
+		retryGuest := reconnect && readErr == nil && cancelling && e.sandbox != nil && record.SandboxID != nil
+		if retryGuest {
+			e.closeDriver()
+			// Retry transient reads in place. If the endpoint stays stale
+			// after grace, try a bounded refresh without losing the handle.
+			if retryingGuest && !started.Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
+				e.refreshGuest(ctx, *record.SandboxID, deadline.Sub(e.now()))
 			}
+		} else if reconnect {
+			e.Disconnect()
 		}
+		retryingGuest = retryGuest
 		if readErr == nil {
 			if !record.SlotReserved {
 				return
@@ -330,7 +341,7 @@ func (e *Executor) Run(ctx context.Context) {
 			if run != nil && run.ExecutionStartedAt != nil && run.CancelRequestedAt != nil && run.CancelAttemptedAt == nil && run.AgentStatus == nil {
 				delay = min(delay, time.Second)
 			}
-			if deadline, ok := e.retirementDeadline(run); ok {
+			if cancelling {
 				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace); started.Before(grace) {
 					deadline = grace
 				}
@@ -352,6 +363,18 @@ func (e *Executor) Run(ctx context.Context) {
 			return
 		case <-time.After(delay):
 		}
+	}
+}
+
+func (e *Executor) refreshGuest(ctx context.Context, id string, remaining time.Duration) {
+	if remaining <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, min(time.Second, remaining/4))
+	defer cancel()
+	if box, err := e.Platform.Connect(ctx, id, sandboxLeaseTimeout); err == nil {
+		e.Disconnect()
+		e.sandbox = box
 	}
 }
 
