@@ -143,3 +143,69 @@ func TestCancellationWhenProcessListingFails(t *testing.T) {
 		t.Fatal(view, box.cancels, box.deletes, box.resumes, err)
 	}
 }
+
+type cancellationDriver struct {
+	*fakeDriver
+	t          *testing.T
+	onSnapshot func()
+}
+
+func (d cancellationDriver) checkDeadline(ctx context.Context) {
+	d.t.Helper()
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) > 2*time.Minute {
+		d.t.Fatal("missing cancellation deadline", deadline)
+	}
+}
+
+func (d cancellationDriver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
+	if d.onSnapshot != nil {
+		d.onSnapshot()
+	} else {
+		d.checkDeadline(ctx)
+	}
+	return d.fakeDriver.Snapshot(ctx, thread, path, offset)
+}
+
+func (d cancellationDriver) Interrupt(ctx context.Context, thread, turn string) error {
+	d.checkDeadline(ctx)
+	return d.fakeDriver.Interrupt(ctx, thread, turn)
+}
+
+func TestCancellationDuringAgentIO(t *testing.T) {
+	for _, phase := range []string{"before_reconnect", "during_reconnect", "during_snapshot"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			s, box, a, e := setup(t)
+			driver := &cancellationDriver{fakeDriver: &fakeDriver{r: box}, t: t}
+			e.NewDriver = func(harness.Sandbox, store.SessionRecord, uuid.UUID, session.Credentials) harness.Driver {
+				return driver
+			}
+			tick(t, e)
+			_, run, err := s.Read(ctx, a.SessionID)
+			if err != nil || run == nil || run.DeadlineAt == nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Accept(ctx, store.Admission{SessionID: a.SessionID, RunID: a.RunID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "late steer"}}}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			e.clock = func() time.Time { return now }
+			expire := func() { now = *run.DeadlineAt }
+			switch phase {
+			case "before_reconnect":
+				expire()
+			case "during_reconnect":
+				e.Disconnect()
+				e.Platform = &provisionRemote{remote: box, afterConnect: expire}
+			case "during_snapshot":
+				driver.onSnapshot = expire
+			}
+			tick(t, e)
+			v, err := s.Run(ctx, a.SessionID, a.RunID)
+			if err != nil || v.Status != session.Cancelling || v.StopReason == nil || *v.StopReason != "run_timeout" || box.steers != 0 || box.cancels != 1 {
+				t.Fatal(v, box.steers, box.cancels, err)
+			}
+		})
+	}
+}

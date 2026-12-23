@@ -461,24 +461,36 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 
 		return e.cancelRun(ctx, record, *run)
 	}
-	// A failed reconnect must not prevent timeout or reset cancellation.
-	sandboxCtx := ctx
-	if run.ExecutionStartedAt != nil && run.AgentStatus == nil {
+	// Recheck after each read: the deadline or an API cancellation may
+	// arrive during reconnect, attachment or snapshot reconciliation.
+	ioCtx := ctx
+	var cancel context.CancelFunc
+	defer func() {
+		if cancel != nil {
+			cancel()
+		}
+	}()
+	checkCancellation := func() error {
+		if cancel != nil || run.ExecutionStartedAt == nil || run.AgentStatus != nil {
+			return nil
+		}
 		if err := e.beginCancellation(ctx, run); err != nil {
 			return err
 		}
 		if run.CancelAttemptedAt != nil {
 			limit := max(2*time.Minute, e.Store.Settings.CancelGrace+time.Minute)
 			remaining := run.CancelAttemptedAt.Add(limit).Sub(e.now())
-			if remaining <= 0 {
-				return e.retireSandbox(ctx, run.ID)
-			}
-			var cancel context.CancelFunc
-			sandboxCtx, cancel = context.WithTimeout(ctx, remaining)
-			defer cancel()
+			ioCtx, cancel = context.WithTimeout(ctx, remaining)
 		}
+		return nil
 	}
-	if err := e.ensureSandbox(sandboxCtx, &record, run); err != nil {
+	if err := checkCancellation(); err != nil {
+		return err
+	}
+	if cancel != nil && ioCtx.Err() != nil && ctx.Err() == nil {
+		return e.retireSandbox(ctx, run.ID)
+	}
+	if err := e.ensureSandbox(ioCtx, &record, run); err != nil {
 		return err
 	}
 	record, run, err = e.read(ctx)
@@ -505,13 +517,20 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 			}
 		}
 	}
+	if err := checkCancellation(); err != nil {
+		return err
+	}
 	if run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
-		if err := e.forceStop(sandboxCtx, record, *run); err != nil {
+		if err := e.forceStop(ioCtx, record, *run); err != nil {
 			return err
 		}
-		return e.ensureHarness(sandboxCtx, &record, run)
+		return e.ensureHarness(ioCtx, &record, run)
 	}
-	if err := e.ensureHarness(ctx, &record, run); err != nil {
+	// Streams opened under a tick-scoped deadline cannot be reused.
+	if cancel != nil && e.driver == nil {
+		defer e.Disconnect()
+	}
+	if err := e.ensureHarness(ioCtx, &record, run); err != nil {
 		return err
 	}
 	if e.driver == nil {
@@ -531,8 +550,11 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := checkCancellation(); err != nil {
+		return err
+	}
 	if dispatched {
-		if err := e.refresh(ctx, record); err != nil {
+		if err := e.refresh(ioCtx, record); err != nil {
 			return err
 		}
 	} else {
@@ -545,8 +567,11 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	if run.Status == session.Finalizing {
 		return e.finalizeRun(ctx, record, *run)
 	}
+	if err := checkCancellation(); err != nil {
+		return err
+	}
 	if run.CancelRequestedAt != nil {
-		err = e.cancelRun(ctx, record, *run)
+		err = e.cancelRun(ioCtx, record, *run)
 	} else {
 		err = e.send(ctx, record, *run)
 	}
@@ -554,7 +579,7 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 		return err
 	}
 	if e.account != nil {
-		e.account.Sync(ctx, false)
+		e.account.Sync(ioCtx, false)
 	}
 	return nil
 }

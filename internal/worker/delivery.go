@@ -104,6 +104,9 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		if current.CancelRequestedAt != nil || current.Status.Terminal() {
 			return nil
 		}
+		if current.DeadlineAt != nil && !e.now().Before(*current.DeadlineAt) {
+			return e.recordCancellation(ctx, tx, r, &current)
+		}
 		if store.BudgetExhausted(*r) {
 			return store.EnforceTokenBudget(ctx, tx, r, &current)
 		}
@@ -243,19 +246,23 @@ func (e *Executor) beginCancellation(ctx context.Context, run *store.RunRecord) 
 		if err != nil {
 			return err
 		}
-		if current.Status.Terminal() || current.AgentStatus != nil || current.CancelAttemptedAt != nil {
-			*run = current
+		*run = current
+		if run.Status.Terminal() || run.AgentStatus != nil || run.CancelAttemptedAt != nil {
 			return nil
 		}
-		if current.CancelRequestedAt == nil {
-			current.CancelRequestedAt = &now
-			current.StopReason = new("run_timeout")
-			current.Status = session.Cancelling
-		}
-		current.CancelAttemptedAt = &now
-		*run = current
-		return store.PublishRun(ctx, tx, r, run)
+		return e.recordCancellation(ctx, tx, r, run)
 	})
+}
+
+func (e *Executor) recordCancellation(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store.RunRecord) error {
+	now := e.now()
+	if run.CancelRequestedAt == nil {
+		run.CancelRequestedAt = &now
+		run.StopReason = new("run_timeout")
+		run.Status = session.Cancelling
+	}
+	run.CancelAttemptedAt = &now
+	return store.PublishRun(ctx, tx, r, run)
 }
 
 // Retire the sandbox and finish the run atomically. A sending deletion is
@@ -309,10 +316,6 @@ func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, ru
 	}
 	o, err := e.operation(ctx, "cancel", &run.ID, nil, nil)
 	if err != nil {
-		return err
-	}
-	// A cancellation can also arrive during the snapshot refresh.
-	if err := e.beginCancellation(ctx, &run); err != nil {
 		return err
 	}
 	turn := run.NativeTurnID
