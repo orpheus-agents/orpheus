@@ -301,19 +301,73 @@ func (e *Executor) Run(ctx context.Context) {
 				slog.WarnContext(ctx, "Session tick failed", "session_id", e.ID, "error_type", diagnostic.Describe(err))
 			}
 		}
-		record, _, readErr := e.read(ctx)
-		if readErr == nil && !record.SlotReserved {
-			return
+		record, run, readErr := e.read(ctx)
+		delay := e.Store.Settings.WorkerPoll
+		if readErr == nil {
+			if !record.SlotReserved {
+				return
+			}
+			if deadline, ok := e.retirementDeadline(run); ok {
+				delay = min(delay, deadline.Sub(e.now()))
+				if grace := run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace).Sub(e.now()); grace > 0 {
+					delay = min(delay, grace)
+				}
+			} else if err == nil && run == nil && record.SandboxState == "deleting" && e.settleRetryAt.IsZero() {
+				// Send the queued deletion immediately, even with a long poll.
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(e.Store.Settings.WorkerPoll):
+		case <-time.After(delay):
 		}
 	}
 }
-func (e *Executor) Tick(ctx context.Context) error {
-	err := e.tick(ctx)
+
+func (e *Executor) retirementDeadline(run *store.RunRecord) (time.Time, bool) {
+	if run == nil || run.CancelAttemptedAt == nil || run.AgentStatus != nil || run.ExecutionStartedAt == nil {
+		return time.Time{}, false
+	}
+	limit := max(2*time.Minute, e.Store.Settings.CancelGrace+time.Minute)
+	return run.CancelAttemptedAt.Add(limit), true
+}
+
+// One budget covers guest I/O and any follow-up sandbox lookup in this tick.
+// The parent worker context stays available to commit retirement on expiry.
+type cancellationWindow struct {
+	ioCtx    context.Context
+	cancel   context.CancelFunc
+	deadline time.Time
+	runID    uuid.UUID
+}
+
+func (e *Executor) checkCancellation(ctx context.Context, w *cancellationWindow, run *store.RunRecord) error {
+	if w.cancel != nil || run.ExecutionStartedAt == nil || run.AgentStatus != nil {
+		return nil
+	}
+	if err := e.beginCancellation(ctx, run); err != nil {
+		return err
+	}
+	if deadline, ok := e.retirementDeadline(run); ok {
+		w.deadline, w.runID = deadline, run.ID
+		w.ioCtx, w.cancel = context.WithTimeout(ctx, deadline.Sub(e.now()))
+	}
+	return nil
+}
+
+func (e *Executor) Tick(ctx context.Context) (err error) {
+	w := cancellationWindow{ioCtx: ctx}
+	defer func() {
+		if w.cancel != nil {
+			expired := w.ioCtx.Err() != nil || !e.now().Before(w.deadline)
+			w.cancel()
+			if ctx.Err() == nil && expired {
+				err = e.retireSandbox(ctx, w.runID)
+			}
+		}
+	}()
+	err = e.tick(ctx, &w)
 	if errors.Is(err, errProvisionWait) {
 		return nil
 	}
@@ -331,7 +385,7 @@ func (e *Executor) Tick(ctx context.Context) error {
 		if r.SandboxID == nil {
 			return harness.FailureCause("environment_unavailable", "Sandbox template is unavailable.", err)
 		}
-		_, infoErr := e.Platform.Info(ctx, *r.SandboxID)
+		_, infoErr := e.Platform.Info(w.ioCtx, *r.SandboxID)
 		if errors.Is(infoErr, harness.ErrNotFound) {
 			return harness.FailureCause("sandbox_lost", "Sandbox is no longer available.", err)
 		}
@@ -373,7 +427,7 @@ func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, 
 	})
 }
 
-func (e *Executor) tick(ctx context.Context) (err error) {
+func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) {
 	record, run, err := e.read(ctx)
 	defer func() { err = e.bindFailure(err, record, run) }()
 	if err != nil {
@@ -463,34 +517,13 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	}
 	// Recheck after each read: the deadline or an API cancellation may
 	// arrive during reconnect, attachment or snapshot reconciliation.
-	ioCtx := ctx
-	var cancel context.CancelFunc
-	defer func() {
-		if cancel != nil {
-			cancel()
-		}
-	}()
-	checkCancellation := func() error {
-		if cancel != nil || run.ExecutionStartedAt == nil || run.AgentStatus != nil {
-			return nil
-		}
-		if err := e.beginCancellation(ctx, run); err != nil {
-			return err
-		}
-		if run.CancelAttemptedAt != nil {
-			limit := max(2*time.Minute, e.Store.Settings.CancelGrace+time.Minute)
-			remaining := run.CancelAttemptedAt.Add(limit).Sub(e.now())
-			ioCtx, cancel = context.WithTimeout(ctx, remaining)
-		}
-		return nil
-	}
-	if err := checkCancellation(); err != nil {
+	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
-	if cancel != nil && ioCtx.Err() != nil && ctx.Err() == nil {
-		return e.retireSandbox(ctx, run.ID)
+	if w.ioCtx.Err() != nil {
+		return w.ioCtx.Err()
 	}
-	if err := e.ensureSandbox(ioCtx, &record, run); err != nil {
+	if err := e.ensureSandbox(w.ioCtx, &record, run); err != nil {
 		return err
 	}
 	record, run, err = e.read(ctx)
@@ -517,20 +550,20 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 			}
 		}
 	}
-	if err := checkCancellation(); err != nil {
+	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
 	if run.CancelAttemptedAt != nil && !e.now().Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
-		if err := e.forceStop(ioCtx, record, *run); err != nil {
+		if err := e.forceStop(w.ioCtx, record, *run); err != nil {
 			return err
 		}
-		return e.ensureHarness(ioCtx, &record, run)
+		return e.ensureHarness(w.ioCtx, &record, run)
 	}
 	// Streams opened under a tick-scoped deadline cannot be reused.
-	if cancel != nil && e.driver == nil {
+	if w.cancel != nil && e.driver == nil {
 		defer e.Disconnect()
 	}
-	if err := e.ensureHarness(ioCtx, &record, run); err != nil {
+	if err := e.ensureHarness(w.ioCtx, &record, run); err != nil {
 		return err
 	}
 	if e.driver == nil {
@@ -550,11 +583,11 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := checkCancellation(); err != nil {
+	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
 	if dispatched {
-		if err := e.refresh(ioCtx, record); err != nil {
+		if err := e.refresh(w.ioCtx, record); err != nil {
 			return err
 		}
 	} else {
@@ -567,11 +600,11 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 	if run.Status == session.Finalizing {
 		return e.finalizeRun(ctx, record, *run)
 	}
-	if err := checkCancellation(); err != nil {
+	if err := e.checkCancellation(ctx, w, run); err != nil {
 		return err
 	}
 	if run.CancelRequestedAt != nil {
-		err = e.cancelRun(ioCtx, record, *run)
+		err = e.cancelRun(w.ioCtx, record, *run)
 	} else {
 		err = e.send(ctx, record, *run)
 	}
@@ -579,7 +612,7 @@ func (e *Executor) tick(ctx context.Context) (err error) {
 		return err
 	}
 	if e.account != nil {
-		e.account.Sync(ioCtx, false)
+		e.account.Sync(w.ioCtx, false)
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/internal/credentials"
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
@@ -205,6 +206,72 @@ func TestCancellationDuringAgentIO(t *testing.T) {
 			v, err := s.Run(ctx, a.SessionID, a.RunID)
 			if err != nil || v.Status != session.Cancelling || v.StopReason == nil || *v.StopReason != "run_timeout" || box.steers != 0 || box.cancels != 1 {
 				t.Fatal(v, box.steers, box.cancels, err)
+			}
+		})
+	}
+}
+
+type missingThenStalled struct {
+	*hookRemote
+	lookups int
+}
+
+func (b *missingThenStalled) Info(ctx context.Context, _ string) (string, error) {
+	b.lookups++
+	if b.lookups == 1 {
+		return "", harness.ErrNotFound
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestCancellationExpiresDuringIO(t *testing.T) {
+	for _, phase := range []string{"lookup", "credentials", "poll"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			s, box, a, e := setupHooks(t, true, false)
+			tickUntil(t, e, func() bool { return box.starts == 1 })
+			e.Disconnect()
+			if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+				t.Fatal(err)
+			}
+			s.Settings.CancelGrace = 2 * time.Minute
+			s.Settings.WorkerPoll = time.Minute
+			// Leave less than one poll for a retry or the fallback lookup.
+			// Account initialization runs during grace, so advance its clock in the factory.
+			stalled := &missingThenStalled{hookRemote: box}
+			switch phase {
+			case "lookup":
+				e.Platform = stalled
+			case "poll":
+				e.Platform = disconnectedSandbox{box}
+			case "credentials":
+				cleanupAccount(t, s, a, new("/home/template/.codex"))
+				e.NewAccount = func(context.Context, harness.Sandbox, string, session.Credentials) (credentials.Sync, error) {
+					e.clock = func() time.Time { return time.Now().Add(4 * time.Minute) }
+					return nil, errors.New("account setup expired")
+				}
+			}
+			if phase != "credentials" {
+				if _, err := s.Pool.Exec(ctx, "UPDATE runs SET cancel_attempted_at=now()-interval '179.5 seconds' WHERE id=$1", a.RunID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if phase == "poll" {
+				e.Run(ctx)
+				if box.resumes != 1 || box.deletes != 1 {
+					t.Fatal(box.resumes, box.deletes)
+				}
+			} else {
+				tick(t, e)
+			}
+			if phase == "lookup" && stalled.lookups != 2 {
+				t.Fatal(stalled.lookups)
+			}
+			view, err := s.Run(ctx, a.SessionID, a.RunID)
+			if err != nil || view.Status != session.Cancelled || view.StopMethod == nil || *view.StopMethod != "forced" || view.Hooks[2].Status != "skipped" {
+				t.Fatal(view, err)
 			}
 		})
 	}
