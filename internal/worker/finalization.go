@@ -1,0 +1,110 @@
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/internal/harness"
+	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
+)
+
+// A running script can still publish its result during TERM and KILL.
+// Bound the entire stop sequence even when the first guest read always fails.
+func (e *Executor) finalizationEnd(h store.HookExecution) time.Time {
+	end := *h.DeadlineAt
+	if h.Status == "running" {
+		end = end.Add(e.Store.Settings.CancelGrace + hookKillResultWait + 3*e.Store.Settings.WorkerPoll)
+	}
+	return end
+}
+
+func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
+	h, err := e.Store.Hook(ctx, run.ID, "after_run")
+	if err != nil {
+		return err
+	}
+	if h == nil || run.AgentStatus == nil {
+		return harness.ErrUncertain
+	}
+	if h.Status == "pending" || h.Status == "running" {
+		if h.DeadlineAt == nil {
+			// Workers predating the preparation deadline left pending hooks without a clock.
+			return e.Store.ChangeHook(ctx, e.ID, run.ID, h.Name, func(current *store.HookExecution, r *store.RunRecord) error {
+				if r.Status == session.Finalizing && current.DeadlineAt == nil && (current.Status == "pending" || current.Status == "running") {
+					start := e.now()
+					if current.StartedAt != nil {
+						start = *current.StartedAt
+					}
+					current.DeadlineAt = new(start.Add(time.Duration(record.Configuration.Public.Hooks.TimeoutSeconds) * time.Second))
+				}
+				return nil
+			})
+		}
+		remaining := e.finalizationEnd(*h).Sub(e.now())
+		if remaining <= 0 {
+			return e.finishFinalization(ctx, run.ID)
+		}
+		guest, cancel := context.WithTimeout(ctx, remaining)
+		defer cancel()
+		done, err := e.advanceFinalHook(guest, record, run)
+		if ctx.Err() == nil && (guest.Err() != nil || !e.now().Before(e.finalizationEnd(*h))) {
+			return e.finishFinalization(ctx, run.ID)
+		}
+		if err != nil || !done {
+			return err
+		}
+	}
+	return e.finishFinalization(ctx, run.ID)
+}
+
+func (e *Executor) advanceFinalHook(ctx context.Context, record store.SessionRecord, run store.RunRecord) (bool, error) {
+	if err := e.ensureSandbox(ctx, &record, &run); err != nil {
+		return false, err
+	}
+	if err := e.preparePaths(ctx, &record); err != nil {
+		return false, err
+	}
+	done, _, err := e.runHook(ctx, record, run, "after_run")
+	return done, err
+}
+
+// Re-read the hook under the session lock. A durable result wins even if
+// guest cleanup timed out. No guest connection is needed to finish it.
+func (e *Executor) finishFinalization(ctx context.Context, rid uuid.UUID) error {
+	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		run, err := store.GetRun(ctx, tx, e.ID, rid)
+		if err != nil || run.Status != session.Finalizing || run.AgentStatus == nil {
+			return err
+		}
+		h, err := db.New(tx).GetHookExecution(ctx, db.GetHookExecutionParams{RunID: rid, Name: "after_run"})
+		if err != nil {
+			return err
+		}
+		if h.Status == "pending" || h.Status == "running" {
+			if h.DeadlineAt == nil || e.now().Before(e.finalizationEnd(h)) {
+				return nil
+			}
+			h.Status, h.OutputCompleteness = "failed", "unavailable"
+			h.FinishedAt = new(e.now())
+			h.StopReason = new("timeout")
+			h.Error = hookProblem(h.Name, "hook_timeout", "Hook exceeded its deadline.")
+			if err := store.SaveHook(ctx, tx, h); err != nil {
+				return err
+			}
+			if r.SandboxID != nil {
+				if err := e.queueSandboxDeletion(ctx, tx, r, rid); err != nil {
+					return err
+				}
+			}
+		}
+		status, problem := *run.AgentStatus, run.AgentError
+		if status == session.Completed && h.Error != nil {
+			status, problem = session.Failed, h.Error
+		}
+		return store.Finish(ctx, tx, r, &run, status, problem, run.StopMethod)
+	})
+}

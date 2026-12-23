@@ -489,30 +489,6 @@ func (e *Executor) Tick(ctx context.Context) (err error) {
 	return err
 }
 
-func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
-	if err := e.preparePaths(ctx, &record); err != nil {
-		return err
-	}
-	done, hookError, err := e.runHook(ctx, record, run, "after_run")
-	if err != nil || !done {
-		return err
-	}
-	if run.AgentStatus == nil {
-		return harness.ErrUncertain
-	}
-	status, problem := *run.AgentStatus, run.AgentError
-	if status == session.Completed && hookError != nil {
-		status, problem = session.Failed, hookError
-	}
-	return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-		current, err := store.GetRun(ctx, tx, e.ID, run.ID)
-		if err != nil {
-			return err
-		}
-		return store.Finish(ctx, tx, r, &current, status, problem, current.StopMethod)
-	})
-}
-
 func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) {
 	record, run, err := e.read(ctx)
 	defer func() { err = e.bindFailure(err, record, run) }()
@@ -604,6 +580,9 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 
 		return e.cancelRun(ctx, record, *run)
 	}
+	if run.Status == session.Finalizing {
+		return e.finalizeRun(ctx, record, *run)
+	}
 	// Recheck after each read: the deadline or an API cancellation may
 	// arrive during reconnect, attachment or snapshot reconciliation.
 	if err := e.checkCancellation(ctx, w, run); err != nil {
@@ -621,9 +600,6 @@ func (e *Executor) tick(ctx context.Context, w *cancellationWindow) (err error) 
 	}
 	if run.ExecutionStartedAt == nil && run.CancelRequestedAt != nil {
 		return nil
-	}
-	if run.Status == session.Finalizing {
-		return e.finalizeRun(ctx, record, *run)
 	}
 	if run.ExecutionStartedAt == nil {
 		if err := e.preparePaths(ctx, &record); err != nil {

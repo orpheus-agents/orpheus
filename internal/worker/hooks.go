@@ -217,6 +217,9 @@ func (e *Executor) launchHook(ctx context.Context, record store.SessionRecord, r
 	command := "exec " + harness.Quote(runner) + " -operation-id " + harness.Quote(h.ID.String()) +
 		" -attempt " + strconv.Itoa(attempt) + " -operation-dir " + harness.Quote(dir) + " -script " + harness.Quote(script) +
 		" -workspace " + harness.Quote(*record.Workspace) + " -max-output-bytes " + strconv.Itoa(e.Store.Settings.MaxHookOutputBytes)
+	if h.DeadlineAt != nil && !time.Now().Before(*h.DeadlineAt) {
+		return nil
+	}
 	stream, _, err := e.sandbox.Start(ctx, command, env, *record.Workspace)
 	if stream != nil {
 		_ = stream.Close()

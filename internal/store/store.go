@@ -503,6 +503,17 @@ func AgentFinished(ctx context.Context, tx pgx.Tx, s *SessionRecord, r *RunRecor
 	if err := selectFinalMessage(ctx, tx, r); err != nil {
 		return err
 	}
+	// Include connection and script preparation in the final hook budget.
+	h, err := db.New(tx).GetHookExecution(ctx, db.GetHookExecutionParams{RunID: r.ID, Name: "after_run"})
+	if err != nil {
+		return err
+	}
+	if h.DeadlineAt == nil && h.Status == "pending" {
+		h.DeadlineAt = new(time.Now().UTC().Add(time.Duration(s.Configuration.Public.Hooks.TimeoutSeconds) * time.Second))
+		if err := SaveHook(ctx, tx, h); err != nil {
+			return err
+		}
+	}
 	r.Status = session.Finalizing
 	r.Phase = new("after_run")
 	r.Error = problem
