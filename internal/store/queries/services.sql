@@ -1,8 +1,8 @@
 -- name: ListServices :many
 SELECT * FROM services
 WHERE (COALESCE(cardinality(sqlc.arg(codes)::text[]), 0) = 0 OR code = ANY(sqlc.arg(codes)::text[]))
-  AND (sqlc.arg(search)::text = '' OR strpos(lower(code COLLATE "und-x-icu"), lower(sqlc.arg(search)::text COLLATE "und-x-icu")) > 0
-       OR strpos(lower(name COLLATE "und-x-icu"), lower(sqlc.arg(search)::text COLLATE "und-x-icu")) > 0 OR strpos(lower(description COLLATE "und-x-icu"), lower(sqlc.arg(search)::text COLLATE "und-x-icu")) > 0)
+  AND (sqlc.arg(search)::text = '' OR strpos(translate(code, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0
+       OR strpos(translate(name, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0 OR strpos(translate(description, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0)
   AND ((NOT sqlc.arg(backward)::boolean AND code > sqlc.arg(anchor)::text)
        OR (sqlc.arg(backward)::boolean AND code < sqlc.arg(anchor)::text)
        OR (sqlc.arg(inclusive)::boolean AND code = sqlc.arg(anchor)::text))
@@ -13,8 +13,8 @@ LIMIT sqlc.arg(page_limit);
 SELECT EXISTS (
     SELECT 1 FROM services
     WHERE (COALESCE(cardinality(sqlc.arg(codes)::text[]), 0) = 0 OR code = ANY(sqlc.arg(codes)::text[]))
-      AND (sqlc.arg(search)::text = '' OR strpos(lower(code COLLATE "und-x-icu"), lower(sqlc.arg(search)::text COLLATE "und-x-icu")) > 0
-           OR strpos(lower(name COLLATE "und-x-icu"), lower(sqlc.arg(search)::text COLLATE "und-x-icu")) > 0 OR strpos(lower(description COLLATE "und-x-icu"), lower(sqlc.arg(search)::text COLLATE "und-x-icu")) > 0)
+      AND (sqlc.arg(search)::text = '' OR strpos(translate(code, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0
+           OR strpos(translate(name, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0 OR strpos(translate(description, sqlc.arg(variants)::text, sqlc.arg(replacements)::text), sqlc.arg(search)) > 0)
       AND ((NOT sqlc.arg(backward)::boolean AND code > sqlc.arg(anchor)::text)
            OR (sqlc.arg(backward)::boolean AND code < sqlc.arg(anchor)::text)
            OR (sqlc.arg(inclusive)::boolean AND code = sqlc.arg(anchor)::text))

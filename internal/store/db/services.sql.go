@@ -181,28 +181,32 @@ func (q *Queries) InsertService(ctx context.Context, arg InsertServiceParams) (S
 const listServices = `-- name: ListServices :many
 SELECT id, code, name, description, endpoint, delivery, broker, environment, credentials, secret_id, created_at, updated_at FROM services
 WHERE (COALESCE(cardinality($1::text[]), 0) = 0 OR code = ANY($1::text[]))
-  AND ($2::text = '' OR strpos(lower(code COLLATE "und-x-icu"), lower($2::text COLLATE "und-x-icu")) > 0
-       OR strpos(lower(name COLLATE "und-x-icu"), lower($2::text COLLATE "und-x-icu")) > 0 OR strpos(lower(description COLLATE "und-x-icu"), lower($2::text COLLATE "und-x-icu")) > 0)
-  AND ((NOT $3::boolean AND code > $4::text)
-       OR ($3::boolean AND code < $4::text)
-       OR ($5::boolean AND code = $4::text))
-ORDER BY CASE WHEN $3::boolean THEN code END DESC, code
-LIMIT $6
+  AND ($2::text = '' OR strpos(translate(code, $3::text, $4::text), $2) > 0
+       OR strpos(translate(name, $3::text, $4::text), $2) > 0 OR strpos(translate(description, $3::text, $4::text), $2) > 0)
+  AND ((NOT $5::boolean AND code > $6::text)
+       OR ($5::boolean AND code < $6::text)
+       OR ($7::boolean AND code = $6::text))
+ORDER BY CASE WHEN $5::boolean THEN code END DESC, code
+LIMIT $8
 `
 
 type ListServicesParams struct {
-	Codes     []string `json:"codes"`
-	Search    string   `json:"search"`
-	Backward  bool     `json:"backward"`
-	Anchor    string   `json:"anchor"`
-	Inclusive bool     `json:"inclusive"`
-	PageLimit int32    `json:"page_limit"`
+	Codes        []string `json:"codes"`
+	Search       string   `json:"search"`
+	Variants     string   `json:"variants"`
+	Replacements string   `json:"replacements"`
+	Backward     bool     `json:"backward"`
+	Anchor       string   `json:"anchor"`
+	Inclusive    bool     `json:"inclusive"`
+	PageLimit    int32    `json:"page_limit"`
 }
 
 func (q *Queries) ListServices(ctx context.Context, arg ListServicesParams) ([]Service, error) {
 	rows, err := q.db.Query(ctx, listServices,
 		arg.Codes,
 		arg.Search,
+		arg.Variants,
+		arg.Replacements,
 		arg.Backward,
 		arg.Anchor,
 		arg.Inclusive,
@@ -349,26 +353,30 @@ const servicePageBoundary = `-- name: ServicePageBoundary :one
 SELECT EXISTS (
     SELECT 1 FROM services
     WHERE (COALESCE(cardinality($1::text[]), 0) = 0 OR code = ANY($1::text[]))
-      AND ($2::text = '' OR strpos(lower(code COLLATE "und-x-icu"), lower($2::text COLLATE "und-x-icu")) > 0
-           OR strpos(lower(name COLLATE "und-x-icu"), lower($2::text COLLATE "und-x-icu")) > 0 OR strpos(lower(description COLLATE "und-x-icu"), lower($2::text COLLATE "und-x-icu")) > 0)
-      AND ((NOT $3::boolean AND code > $4::text)
-           OR ($3::boolean AND code < $4::text)
-           OR ($5::boolean AND code = $4::text))
+      AND ($2::text = '' OR strpos(translate(code, $3::text, $4::text), $2) > 0
+           OR strpos(translate(name, $3::text, $4::text), $2) > 0 OR strpos(translate(description, $3::text, $4::text), $2) > 0)
+      AND ((NOT $5::boolean AND code > $6::text)
+           OR ($5::boolean AND code < $6::text)
+           OR ($7::boolean AND code = $6::text))
 ) AS available
 `
 
 type ServicePageBoundaryParams struct {
-	Codes     []string `json:"codes"`
-	Search    string   `json:"search"`
-	Backward  bool     `json:"backward"`
-	Anchor    string   `json:"anchor"`
-	Inclusive bool     `json:"inclusive"`
+	Codes        []string `json:"codes"`
+	Search       string   `json:"search"`
+	Variants     string   `json:"variants"`
+	Replacements string   `json:"replacements"`
+	Backward     bool     `json:"backward"`
+	Anchor       string   `json:"anchor"`
+	Inclusive    bool     `json:"inclusive"`
 }
 
 func (q *Queries) ServicePageBoundary(ctx context.Context, arg ServicePageBoundaryParams) (bool, error) {
 	row := q.db.QueryRow(ctx, servicePageBoundary,
 		arg.Codes,
 		arg.Search,
+		arg.Variants,
+		arg.Replacements,
 		arg.Backward,
 		arg.Anchor,
 		arg.Inclusive,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,27 @@ type servicePosition struct {
 	Code      string
 	Direction string
 	Inclusive bool
+}
+
+// serviceSearch builds a translate() table for just the case variants that
+// can match the literal term. Use the same Unicode simple fold on every
+// database, including PostgreSQL installations with LC_CTYPE=C and no ICU.
+func serviceSearch(term string) (folded, variants, replacements string) {
+	var from, to strings.Builder
+	seen := make(map[rune]rune)
+	folded = strings.Map(func(r rune) rune {
+		if canonical, ok := seen[r]; ok {
+			return canonical
+		}
+		seen[r] = r
+		for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+			seen[other] = r
+			from.WriteRune(other)
+			to.WriteRune(r)
+		}
+		return r
+	}, term)
+	return folded, from.String(), to.String()
 }
 
 func (s *Store) Services(ctx context.Context, codes []string, search *string, limit int, cursor string) (ServicePage, error) {
@@ -48,10 +70,11 @@ func (s *Store) Services(ctx context.Context, codes []string, search *string, li
 		err.Problem.Details = []session.Detail{{Path: []any{"query", "cursor"}, Code: "invalid_value"}}
 		return page, err
 	}
+	folded, variants, replacements := serviceSearch(term)
 	err := s.Snapshot(ctx, func(tx pgx.Tx) error {
 		q := db.New(tx)
 		backward := pos.Direction == "prev"
-		rows, err := q.ListServices(ctx, db.ListServicesParams{Codes: codes, Search: term, Backward: backward, Anchor: pos.Code, Inclusive: pos.Inclusive, PageLimit: int32(limit)})
+		rows, err := q.ListServices(ctx, db.ListServicesParams{Codes: codes, Search: folded, Variants: variants, Replacements: replacements, Backward: backward, Anchor: pos.Code, Inclusive: pos.Inclusive, PageLimit: int32(limit)})
 		if err != nil {
 			return err
 		}
@@ -78,7 +101,7 @@ func (s *Store) Services(ctx context.Context, codes []string, search *string, li
 					boundary.Code = rows[len(rows)-1].Code
 				}
 			}
-			exists, err := q.ServicePageBoundary(ctx, db.ServicePageBoundaryParams{Codes: codes, Search: term, Anchor: boundary.Code, Backward: dir == "prev", Inclusive: boundary.Inclusive})
+			exists, err := q.ServicePageBoundary(ctx, db.ServicePageBoundaryParams{Codes: codes, Search: folded, Variants: variants, Replacements: replacements, Anchor: boundary.Code, Backward: dir == "prev", Inclusive: boundary.Inclusive})
 			if err != nil {
 				return err
 			}
