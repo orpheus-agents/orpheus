@@ -632,7 +632,14 @@ func TestCancellationRetriesHistoryBeforeLongPoll(t *testing.T) {
 	}
 	tick(t, e)
 	s.Settings.WorkerPoll = time.Minute
-	e.clock = func() time.Time { return time.Now().Add(time.Minute) }
+	e.Platform = &provisionRemote{remote: box, connectError: harness.ErrUncertain}
+	_, run, err := s.Read(t.Context(), a.SessionID)
+	if err != nil || run == nil || run.CancelAttemptedAt == nil {
+		t.Fatal(err)
+	}
+	end, _ := e.retirementDeadline(run)
+	start := time.Now()
+	e.clock = func() time.Time { return end.Add(-800*time.Millisecond + time.Since(start)) }
 	reads := 0
 	e.NewDriver = func(harness.Sandbox, store.SessionRecord, uuid.UUID, session.Credentials) harness.Driver {
 		reads++

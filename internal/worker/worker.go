@@ -315,8 +315,9 @@ func (e *Executor) Run(ctx context.Context) {
 		record, run, readErr := e.read(ctx)
 		delay := e.Store.Settings.WorkerPoll
 		if reconnect {
-			// A failed interrupt or snapshot does not invalidate guest access.
-			if readErr == nil && run != nil && run.CancelAttemptedAt != nil && started.Before(run.CancelAttemptedAt.Add(e.Store.Settings.CancelGrace)) {
+			// Keep the guest endpoint throughout cancellation. A fresh
+			// control-plane connection may be unavailable even after a kill.
+			if _, cancelling := e.retirementDeadline(run); readErr == nil && cancelling && !errors.Is(err, harness.ErrNotFound) {
 				e.closeDriver()
 			} else {
 				e.Disconnect()
@@ -334,9 +335,11 @@ func (e *Executor) Run(ctx context.Context) {
 					deadline = grace
 				}
 				if started.Before(deadline) {
-					delay = min(delay, deadline.Sub(e.now()))
+					remaining := deadline.Sub(e.now())
+					delay = min(delay, remaining)
 					if err != nil {
-						delay = min(delay, time.Second)
+						// Leave time for a retry without spinning near expiry.
+						delay = min(delay, time.Second, max(50*time.Millisecond, remaining/2))
 					}
 				}
 			} else if err == nil && run == nil && record.SandboxState == "deleting" && e.settleRetryAt.IsZero() {
