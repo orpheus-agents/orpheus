@@ -233,7 +233,9 @@ class Server:
         if stop or not (pending or active):
             for job in persistent:
                 self.cancel_job(job)
-        if pending or active or last["type"] != "idle":
+        # A cancellation request can race with completion. Confirm removal and
+        # check for a late notification on a fresh snapshot before fencing.
+        if pending or active or persistent or last["type"] != "idle":
             return None
         # A fast wake can start AND finish between export and the activity check.
         latest = self.request(self.path + "/message?order=desc&limit=1")

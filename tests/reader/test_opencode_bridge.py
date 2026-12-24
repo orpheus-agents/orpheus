@@ -20,6 +20,7 @@ class Stub(bridge.Server):
         self.job_sessions = {self.session}
         self.stopping = False
         self.background = []
+        self.delay_cancel = False
         self.active_sessions = {}
         self.latest = None
         self.path = "/api/session/ses_1"
@@ -48,6 +49,8 @@ class Stub(bridge.Server):
         if path == "/api/experimental/job?sessionID=ses_1&descendants=true":
             return self.background.copy()
         if path.startswith("/api/experimental/job/") and method == "POST":
+            if self.delay_cancel:
+                return
             self.background = [
                 j for j in self.background if j["id"] != path.split("/")[4]
             ]
@@ -199,9 +202,34 @@ class BridgeTest(unittest.TestCase):
         old = self.job("old", time={"started": 9})
         s.background = [old, self.job(persistent=True)]
         s.active_sessions["ses_unrelated"] = {}
+        self.assert_waiting(s)
         self.assertTrue(s.snapshot()["fenced"])
         self.assertEqual(s.background, [old])
         self.assertIn(("/api/experimental/job/j/cancel?quiet=true", "POST"), s.log)
+
+    def test_persistent_shutdown_is_confirmed_before_fencing(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                s = self.idle()
+                s.background = [self.job(persistent=True)]
+                s.delay_cancel = True
+                if cancel:
+                    s.call("interrupt", {"run": "A"})
+                self.assert_waiting(s)
+                self.assertIn(
+                    ("/api/experimental/job/j/cancel?quiet=true", "POST"), s.log
+                )
+                self.assert_waiting(s)
+                s.background.clear()
+                s.active_sessions["ses_1"] = {}
+                self.assert_waiting(s)
+                s.active_sessions.clear()
+                snap = s.snapshot()
+                self.assertTrue(snap["fenced"])
+                self.assertEqual(
+                    snap["messages"][-1]["outcome"],
+                    "interrupted" if cancel else "succeeded",
+                )
 
     def test_cancel_idle_with_work_and_racing_wake(self):
         s = self.idle()
