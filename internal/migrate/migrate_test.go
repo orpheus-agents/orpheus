@@ -69,6 +69,13 @@ func TestUpDownUpAndConstraints(t *testing.T) {
 func TestSessionProfileIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := testutil.DatabaseAt(t, 45)
+	// Older sessions can retain profile names larger than a B-tree index entry.
+	if _, err := pool.Exec(ctx, `INSERT INTO sessions(id, configuration)
+		SELECT gen_random_uuid(), jsonb_build_object('public', jsonb_build_object('agent',
+			jsonb_build_object('profile', string_agg(md5(i::text), '' ORDER BY i))))
+		FROM generate_series(1, 125) i`); err != nil {
+		t.Fatal(err)
+	}
 	db := stdlib.OpenDB(*pool.Config().ConnConfig)
 	defer func() { _ = db.Close() }()
 	p, err := migrate.Provider(db, "../../migrations")
