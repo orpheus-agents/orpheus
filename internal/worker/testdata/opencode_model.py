@@ -42,7 +42,15 @@ class Model(BaseHTTPRequestHandler):
             text = "COMPACT_OK"
         elif "LATE_CITY" in history or "UNSEEN_AFTER_CRASH" in history:
             text = "LEAKED_STALE_INPUT"
+        elif "BACKGROUND_CASE" in latest:
+            text = "BACKGROUND_STARTED"
+        elif "BACKGROUND_DONE" in latest and "</background-result>" in latest:
+            text = "BACKGROUND_RESULT"
+        elif "STOP_JOB_CASE" in latest:
+            text = "STOP_JOB_STARTED"
         commands = {
+            "BACKGROUND_CASE": "while ! test -f job.release; do sleep 0.1; done; echo BACKGROUND_DONE",
+            "STOP_JOB_CASE": "sleep 60; touch unwanted",
             "SHELL_GATE": "touch gate.started; sleep 20; touch gate.done",
             "LATE_CASE": "touch late.started; while ! test -e late.release; do sleep 0.1; done",
             "CRASH_CASE": "printf 1 >> crash.count; touch crash.started; sleep 40",
@@ -63,9 +71,13 @@ class Model(BaseHTTPRequestHandler):
                     "id": "probe_" + marker,
                     "type": "function",
                     "function": {
-                        "name": "bash",
+                        "name": "shell",
                         "arguments": json.dumps(
-                            {"command": command, "description": "wait for " + marker}
+                            {
+                                "command": command,
+                                "background": marker
+                                in ("BACKGROUND_CASE", "STOP_JOB_CASE"),
+                            }
                         ),
                     },
                 }

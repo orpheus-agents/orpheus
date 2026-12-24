@@ -16,6 +16,12 @@ spec.loader.exec_module(bridge)
 class Stub(bridge.Server):
     def __init__(self):
         self.run = "A"
+        self.session = "ses_1"
+        self.job_sessions = {self.session}
+        self.stopping = False
+        self.background = []
+        self.active_sessions = {}
+        self.latest = None
         self.path = "/api/session/ses_1"
         self.experimental = "/api/experimental/session/ses_1"
         self.fenced = False
@@ -39,6 +45,22 @@ class Stub(bridge.Server):
         if path.startswith("/api/credential/") and method == "DELETE":
             self.entries.clear()
             return
+        if path == "/api/experimental/job?sessionID=ses_1&descendants=true":
+            return self.background.copy()
+        if path.startswith("/api/experimental/job/") and method == "POST":
+            self.background = [
+                j for j in self.background if j["id"] != path.split("/")[4]
+            ]
+            return
+        if path == "/api/session/active":
+            return self.active_sessions.copy()
+        if path.endswith("/interrupt?resume=false"):
+            return {
+                "interrupted": self.active_sessions.pop(path.split("/")[3], None)
+                is not None
+            }
+        if path.endswith("/message?order=desc&limit=1"):
+            return [self.latest or self.messages[-1]]
         if path.endswith("/inbox"):
             return list(self.queue.values())
         if "/inbox/" in path and method == "DELETE":
@@ -70,11 +92,137 @@ class Stub(bridge.Server):
 
     def project(self):
         for row in self.queue.values():
-            self.messages.append(dict(id=row["id"], type="user", **row["payload"]))
+            self.messages.append(
+                dict(id=row["id"], type="user", time={"created": 10}, **row["payload"])
+            )
         self.queue.clear()
 
 
 class BridgeTest(unittest.TestCase):
+    def idle(self):
+        s = Stub()
+        s.deliver(
+            {"operation": "op", "inputs": [{"id": "u", "text": "start"}], "start": True}
+        )
+        s.project()
+        s.messages.append({"type": "idle", "id": "idle1", "outcome": "succeeded"})
+        return s
+
+    def job(self, name="j", **values):
+        return {
+            "id": name,
+            "kind": "shell",
+            "sessionID": "ses_1",
+            "status": "running",
+            "time": {"started": 10},
+        } | values
+
+    def assert_waiting(self, s):
+        snapshot = s.snapshot()
+        self.assertFalse(snapshot["fenced"])
+        self.assertNotIn("idle", [m["type"] for m in snapshot["messages"]])
+
+    def test_wait_through_multiple_jobs_inbox_and_wake(self):
+        s = self.idle()
+        s.background = [
+            self.job(),
+            self.job("j2", kind="subagent", childSessionID="ses_2"),
+        ]
+        self.assert_waiting(s)
+        s.deliver(
+            {
+                "operation": "steer",
+                "inputs": [{"id": "v", "text": "csv"}],
+                "start": False,
+            }
+        )
+        s.background = [
+            self.job("j2", kind="image", status="completed", sessionID="ses_2")
+        ]
+        self.assert_waiting(s)
+        s.background.clear()
+        s.queue["n"] = {"type": "synthetic", "id": "n", "time": {"created": 20}}
+        self.assert_waiting(s)
+        self.assertIn("msg_v", s.queue)
+        s.queue.pop("n")
+        s.active_sessions["ses_2"] = {}
+        self.assert_waiting(s)
+        s.active_sessions.clear()
+        s.project()
+        s.messages[-1]["time"]["created"] = 20
+        s.messages.append({"id": "n", "type": "synthetic"})
+        self.assert_waiting(s)
+        s.messages.append({"id": "idle2", "type": "idle", "outcome": "succeeded"})
+        s.background = [self.job("j3", kind="codemode", time={"started": 15})]
+        self.assert_waiting(s)
+        s.background.clear()
+        s.messages.append({"id": "idle3", "type": "idle", "outcome": "failed"})
+        snap = s.snapshot()
+        self.assertTrue(snap["fenced"])
+        self.assertEqual(
+            [m["id"] for m in snap["messages"]], ["msg_u", "msg_v", "idle3"]
+        )
+        self.assertEqual(snap["messages"][-1]["outcome"], "failed")
+        self.assertEqual(s.wakes, 1)
+
+    def test_wake_finishes_during_snapshot(self):
+        s = self.idle()
+        s.latest = {"id": "idle2", "type": "idle", "outcome": "succeeded"}
+        self.assert_waiting(s)
+        s.messages.append(s.latest)
+        self.assertTrue(s.snapshot()["fenced"])
+
+    def test_unavailable_job_api_does_not_close_admission(self):
+        s = self.idle()
+        s.jobs = Mock(side_effect=bridge.Failure(503))
+        with self.assertRaises(bridge.Failure):
+            s.snapshot()
+        self.assertFalse(s.fenced)
+
+    def test_new_run_does_not_republish_cancelled_response_or_stale_notice(self):
+        s = self.idle()
+        s.run = "B"
+        s.queue["n"] = {
+            "type": "synthetic",
+            "id": "n",
+            "payload": {"metadata": {"jobID": "old"}},
+        }
+        s.clean_inbox(None)
+        self.assertFalse(s.queue)
+        snap = s.snapshot()
+        self.assertEqual(snap["run"], "A")
+        self.assertEqual(snap["messages"], [])
+        self.assertFalse(snap["fenced"])
+
+    def test_persistent_shell_is_stopped_and_older_jobs_are_untouched(self):
+        s = self.idle()
+        old = self.job("old", time={"started": 9})
+        s.background = [old, self.job(persistent=True)]
+        s.active_sessions["ses_unrelated"] = {}
+        self.assertTrue(s.snapshot()["fenced"])
+        self.assertEqual(s.background, [old])
+        self.assertIn(("/api/experimental/job/j/cancel?quiet=true", "POST"), s.log)
+
+    def test_cancel_idle_with_work_and_racing_wake(self):
+        s = self.idle()
+        s.background = [self.job()]
+        self.assertTrue(s.call("interrupt", {"run": "A"})["interrupted"])
+        s.active_sessions["ses_1"] = {}
+        self.assert_waiting(s)
+        self.assertEqual(s.background, [])
+        self.assertEqual(s.active_sessions, {})
+        snap = s.snapshot()
+        self.assertTrue(snap["fenced"])
+        self.assertEqual(snap["messages"][-1]["outcome"], "interrupted")
+
+    def test_recovery_fences_unfinished_work_without_claiming_success(self):
+        s = self.idle()
+        s.background = [self.job()]
+        snap = s.snapshot(dead=True)
+        self.assertTrue(snap["fenced"])
+        self.assertEqual(s.background, [])
+        self.assertEqual([m["type"] for m in snap["messages"]], ["user"])
+
     def test_open_selects_optional_model_variant(self):
         for variant in ("", "max"):
             with self.subTest(variant=variant):
