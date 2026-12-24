@@ -65,3 +65,28 @@ func TestUpDownUpAndConstraints(t *testing.T) {
 		t.Fatal("two active runs accepted")
 	}
 }
+
+func TestSessionProfileIndex(t *testing.T) {
+	ctx := t.Context()
+	pool := testutil.DatabaseAt(t, 45)
+	db := stdlib.OpenDB(*pool.Config().ConnConfig)
+	defer func() { _ = db.Close() }()
+	p, err := migrate.Provider(db, "../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, up := range []bool{true, false, true} {
+		if up {
+			_, err = p.UpTo(ctx, 46)
+		} else {
+			_, err = p.DownTo(ctx, 45)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var exists bool
+		if err := pool.QueryRow(ctx, "SELECT to_regclass('sessions_profile') IS NOT NULL").Scan(&exists); err != nil || exists != up {
+			t.Fatalf("sessions_profile exists = %v, want %v, err = %v", exists, up, err)
+		}
+	}
+}
