@@ -95,6 +95,20 @@ func TestGeneratedClientAgainstServer(t *testing.T) {
 	if err != nil || listed.JSON200 == nil || len(listed.JSON200.Items) != 1 || listed.JSON200.Items[0].ID != a.SessionID {
 		t.Fatalf("sessions: %#v %v", listed, err)
 	}
+	full := listed.JSON200.Items[0]
+	if !full.FinalMessage.IsNull() || full.Configuration.Agent.Instructions == nil || *full.Configuration.Agent.Instructions != "profile instruction" || full.Configuration.Hooks == nil {
+		t.Fatalf("incomplete default list: %s", listed.Body)
+	}
+	compact, err := c.ListSessionsWithResponse(t.Context(), &client.ListSessionsParams{
+		Exclude: &[]client.SessionExclude{client.ConfigurationAgentInstructions, client.ConfigurationHooks, client.FinalMessage},
+	})
+	if err != nil || compact.JSON200 == nil || len(compact.JSON200.Items) != 1 {
+		t.Fatalf("compact list: %#v %v", compact, err)
+	}
+	compactItem := compact.JSON200.Items[0]
+	if compactItem.FinalMessage.IsSpecified() || compactItem.Configuration.Agent.Instructions != nil || compactItem.Configuration.Hooks != nil || compactItem.Configuration.Agent.Profile != "default" || !matches(compactItem.Configuration.Sandbox.Services) {
+		t.Fatalf("unexpected compact list: %s", compact.Body)
+	}
 	model := got.JSON200.Configuration.Agent.Model
 	filtered, err := c.ListSessionsWithResponse(t.Context(), &client.ListSessionsParams{
 		NamespaceContains: new("NECTOR/"), Profile: new("default"), Model: &model, ModelContains: &model,

@@ -1501,7 +1501,7 @@ components:
             properties:
                 items:
                     items:
-                        $ref: '#/components/schemas/Session'
+                        $ref: '#/components/schemas/SessionListItem'
                     title: Items
                     type: array
                 next_cursor:
@@ -1870,7 +1870,7 @@ components:
                 - messages
             title: SendMessage
             type: object
-        Session:
+        SessionFields:
             properties:
                 allow_multiple_runs:
                     description: Immutable policy allowing subsequent runs. False means the sandbox is deleted after the first run terminates; session history remains available.
@@ -1902,8 +1902,6 @@ components:
                           type: string
                         - type: "null"
                     title: Active Run Id
-                configuration:
-                    $ref: '#/components/schemas/Configuration'
                 created_at:
                     format: date-time
                     title: Created At
@@ -1911,10 +1909,6 @@ components:
                 error:
                     anyOf:
                         - $ref: '#/components/schemas/Error'
-                        - type: "null"
-                final_message:
-                    anyOf:
-                        - $ref: '#/components/schemas/Message'
                         - type: "null"
                 id:
                     format: uuid
@@ -1937,15 +1931,65 @@ components:
                 - id
                 - created_at
                 - last_run_created_at
-                - configuration
                 - sandbox
                 - active_run_id
                 - last_run_id
                 - status
-                - final_message
                 - error
-            title: Session
             type: object
+        Session:
+            allOf:
+                - $ref: '#/components/schemas/SessionFields'
+                - type: object
+                  required: [configuration, final_message]
+                  properties:
+                    configuration:
+                        $ref: '#/components/schemas/Configuration'
+                    final_message:
+                        anyOf:
+                            - $ref: '#/components/schemas/Message'
+                            - type: "null"
+        SessionListItem:
+            allOf:
+                - $ref: '#/components/schemas/SessionFields'
+                - type: object
+                  required: [configuration]
+                  properties:
+                    configuration:
+                        $ref: '#/components/schemas/SessionListConfiguration'
+                    final_message:
+                        description: Omitted only when excluded. Null when the latest run has no final message.
+                        anyOf:
+                            - $ref: '#/components/schemas/Message'
+                            - type: "null"
+                        x-go-type: nullable.Nullable[Message]
+                        x-go-type-import:
+                            path: github.com/oapi-codegen/nullable
+                        x-go-type-skip-optional-pointer: true
+        SessionListConfiguration:
+            type: object
+            additionalProperties: false
+            required: [agent, sandbox, limits]
+            properties:
+                agent:
+                    type: object
+                    additionalProperties: false
+                    required: [profile, model]
+                    properties:
+                        profile: {type: string}
+                        model: {type: string}
+                        opencode:
+                            $ref: '#/components/schemas/OpenCodeProfile'
+                        instructions: {type: string}
+                sandbox:
+                    $ref: '#/components/schemas/SandboxConfiguration'
+                limits:
+                    $ref: '#/components/schemas/Limits'
+                hooks:
+                    $ref: '#/components/schemas/HooksConfiguration'
+        SessionExclude:
+            type: string
+            enum: [configuration.agent.instructions, configuration.hooks, final_message]
         TextMessage:
             additionalProperties: false
             properties:
@@ -3189,6 +3233,18 @@ paths:
             description: List Sessions
             operationId: list_sessions
             parameters:
+                - in: query
+                  name: exclude
+                  description: Comma-separated fields to omit from each item. Omit the parameter for full sessions. Exclusions do not affect filtering, sort order or cursors.
+                  style: form
+                  explode: false
+                  schema:
+                    type: array
+                    minItems: 1
+                    maxItems: 3
+                    uniqueItems: true
+                    items:
+                        $ref: '#/components/schemas/SessionExclude'
                 - in: query
                   name: activity
                   description: Whether the latest run is unfinished; combined with status using AND.

@@ -219,16 +219,16 @@ func finalMessages(ctx context.Context, q db.DBTX, runs []RunRecord) (map[uuid.U
 }
 
 func SessionView(ctx context.Context, q db.DBTX, s SessionRecord) (session.Session, error) {
-	views, err := SessionViews(ctx, q, []SessionRecord{s})
+	views, err := sessionViews(ctx, q, []SessionRecord{s}, false)
 	if err != nil {
 		return session.Session{}, err
 	}
 	return views[0], nil
 }
 
-// SessionViews loads latest runs and their related data once for the whole page.
+// sessionViews loads latest runs and their related data once for the whole page.
 // Results retain the input order within the caller's snapshot.
-func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]session.Session, error) {
+func sessionViews(ctx context.Context, q db.DBTX, records []SessionRecord, omitFinalMessage bool) ([]session.Session, error) {
 	views := make([]session.Session, 0, len(records))
 	if len(records) == 0 {
 		return views, nil
@@ -245,9 +245,12 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	if err != nil {
 		return nil, err
 	}
-	messages, err := finalMessages(ctx, q, runs)
-	if err != nil {
-		return nil, err
+	var messages map[uuid.UUID]*session.Message
+	if !omitFinalMessage {
+		messages, err = finalMessages(ctx, q, runs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	bySession := make(map[uuid.UUID]session.Run, len(runs))
 	for _, r := range runs {

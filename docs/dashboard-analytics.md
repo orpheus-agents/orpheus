@@ -29,4 +29,20 @@ curl -H 'Authorization: Bearer <key>' \
   'http://localhost:8000/api/v1/sessions?activity=active&sort=last_run_created_at&order=desc'
 ```
 
+## Smaller session lists
+
+Use `exclude` to skip large fields that a list view does not display. Pass one to three distinct names in a single comma-separated parameter.
+
+```http
+GET /api/v1/sessions?activity=inactive&exclude=configuration.agent.instructions,configuration.hooks,final_message
+```
+
+The example omits agent instructions, all hook settings and the latest run’s final message. You can request any subset of these exclusions. Empty, unknown or repeated names and repeated parameters return HTTP 422.
+
+An excluded field is absent. Otherwise `final_message` is `null` when there is no final answer. Without `exclude`, items have the same fields as `GET /api/v1/sessions/{sid}`. The parameter applies to one request. Repeat it on each page or change it without resetting the cursor.
+
+In the Go client, `SessionPage.Items` contains `SessionListItem` values. Check `item.FinalMessage.IsSpecified()` before `IsNull()` to distinguish an omission from a missing answer.
+
+## Local measurements
+
 The optional `integration perf` test builds 100,000 sessions and 1,000,000 runs, with 20 active sessions, then records timings and `EXPLAIN ANALYZE` plans. On a local Apple M5 Max with a Docker Linux/aarch64 VM (18 CPUs, 16 GiB), the 24h/hour snapshot took 0.13 s, 30d/day took 0.54 s across all namespaces and 0.51 s in the popular namespace; a rare namespace took 0.03 s. The active page of 20 took 0.003 s; an inactive page of 50 took 0.016 s. The 30d SQL plan used `runs_created` (572 ms execution); the active list used `runs_one_unfinished_per_session`, `runs_session_id_number_key` and `sessions_pkey` (0.2 ms execution). These are local fixture measurements, not a production latency guarantee. Reproduce with `go test -tags 'integration perf' ./internal/store -run '^TestAnalyticsLargeArchive$' -count=1 -v` in the tools container.

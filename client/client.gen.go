@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oapi-codegen/nullable"
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
@@ -919,6 +920,81 @@ func (e SessionPhase) Valid() bool {
 	case SessionPhaseBeforeRun:
 		return true
 	case SessionPhasePreparation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionExclude.
+const (
+	ConfigurationAgentInstructions SessionExclude = "configuration.agent.instructions"
+	ConfigurationHooks             SessionExclude = "configuration.hooks"
+	FinalMessage                   SessionExclude = "final_message"
+)
+
+// Valid indicates whether the value is a known member of the SessionExclude enum.
+func (e SessionExclude) Valid() bool {
+	switch e {
+	case ConfigurationAgentInstructions:
+		return true
+	case ConfigurationHooks:
+		return true
+	case FinalMessage:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionFieldsPhase.
+const (
+	SessionFieldsPhaseAfterCreate SessionFieldsPhase = "after_create"
+	SessionFieldsPhaseAfterRun    SessionFieldsPhase = "after_run"
+	SessionFieldsPhaseAgent       SessionFieldsPhase = "agent"
+	SessionFieldsPhaseBeforeRun   SessionFieldsPhase = "before_run"
+	SessionFieldsPhasePreparation SessionFieldsPhase = "preparation"
+)
+
+// Valid indicates whether the value is a known member of the SessionFieldsPhase enum.
+func (e SessionFieldsPhase) Valid() bool {
+	switch e {
+	case SessionFieldsPhaseAfterCreate:
+		return true
+	case SessionFieldsPhaseAfterRun:
+		return true
+	case SessionFieldsPhaseAgent:
+		return true
+	case SessionFieldsPhaseBeforeRun:
+		return true
+	case SessionFieldsPhasePreparation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionListItemPhase.
+const (
+	SessionListItemPhaseAfterCreate SessionListItemPhase = "after_create"
+	SessionListItemPhaseAfterRun    SessionListItemPhase = "after_run"
+	SessionListItemPhaseAgent       SessionListItemPhase = "agent"
+	SessionListItemPhaseBeforeRun   SessionListItemPhase = "before_run"
+	SessionListItemPhasePreparation SessionListItemPhase = "preparation"
+)
+
+// Valid indicates whether the value is a known member of the SessionListItemPhase enum.
+func (e SessionListItemPhase) Valid() bool {
+	switch e {
+	case SessionListItemPhaseAfterCreate:
+		return true
+	case SessionListItemPhaseAfterRun:
+		return true
+	case SessionListItemPhaseAgent:
+		return true
+	case SessionListItemPhaseBeforeRun:
+		return true
+	case SessionListItemPhasePreparation:
 		return true
 	default:
 		return false
@@ -2116,10 +2192,90 @@ type Session struct {
 // SessionPhase defines model for Session.Phase.
 type SessionPhase string
 
+// SessionExclude defines model for SessionExclude.
+type SessionExclude string
+
+// SessionFields defines model for SessionFields.
+type SessionFields struct {
+	ActiveRunID *openapi_types.UUID `json:"active_run_id"`
+
+	// AllowMultipleRuns Immutable policy allowing subsequent runs. False means the sandbox is deleted after the first run terminates; session history remains available.
+	AllowMultipleRuns bool      `json:"allow_multiple_runs"`
+	CreatedAt         time.Time `json:"created_at"`
+	Error             *Error    `json:"error"`
+
+	// ExternalKey Source-qualified external object key; not unique across sessions. Opaque identifier, 1–512 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
+	ExternalKey *string            `json:"external_key"`
+	ID          openapi_types.UUID `json:"id"`
+
+	// LastRunCreatedAt Creation time of the latest run, not the last activity time.
+	LastRunCreatedAt time.Time          `json:"last_run_created_at"`
+	LastRunID        openapi_types.UUID `json:"last_run_id"`
+
+	// Namespace Logical integration or workflow name. Opaque identifier, 1–128 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
+	Namespace *string             `json:"namespace"`
+	Phase     *SessionFieldsPhase `json:"phase"`
+	Sandbox   SandboxState        `json:"sandbox"`
+	Status    RunStatus           `json:"status"`
+
+	// Usage Last reported token consumption; missed reports are not reconstructed from history. Cached input and reasoning output are included in input and output respectively. The breakdown is recorded only since collection began; historical usage is not reconstructed.
+	Usage Usage `json:"usage"`
+}
+
+// SessionFieldsPhase defines model for SessionFields.Phase.
+type SessionFieldsPhase string
+
+// SessionListConfiguration defines model for SessionListConfiguration.
+type SessionListConfiguration struct {
+	Agent struct {
+		Instructions *string          `json:"instructions,omitempty"`
+		Model        string           `json:"model"`
+		Opencode     *OpenCodeProfile `json:"opencode,omitempty"`
+		Profile      string           `json:"profile"`
+	} `json:"agent"`
+	Hooks   *HooksConfiguration  `json:"hooks,omitempty"`
+	Limits  Limits               `json:"limits"`
+	Sandbox SandboxConfiguration `json:"sandbox"`
+}
+
+// SessionListItem defines model for SessionListItem.
+type SessionListItem struct {
+	ActiveRunID *openapi_types.UUID `json:"active_run_id"`
+
+	// AllowMultipleRuns Immutable policy allowing subsequent runs. False means the sandbox is deleted after the first run terminates; session history remains available.
+	AllowMultipleRuns bool                     `json:"allow_multiple_runs"`
+	Configuration     SessionListConfiguration `json:"configuration"`
+	CreatedAt         time.Time                `json:"created_at"`
+	Error             *Error                   `json:"error"`
+
+	// ExternalKey Source-qualified external object key; not unique across sessions. Opaque identifier, 1–512 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
+	ExternalKey *string `json:"external_key"`
+
+	// FinalMessage Omitted only when excluded. Null when the latest run has no final message.
+	FinalMessage nullable.Nullable[Message] `json:"final_message,omitempty"`
+	ID           openapi_types.UUID         `json:"id"`
+
+	// LastRunCreatedAt Creation time of the latest run, not the last activity time.
+	LastRunCreatedAt time.Time          `json:"last_run_created_at"`
+	LastRunID        openapi_types.UUID `json:"last_run_id"`
+
+	// Namespace Logical integration or workflow name. Opaque identifier, 1–128 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
+	Namespace *string               `json:"namespace"`
+	Phase     *SessionListItemPhase `json:"phase"`
+	Sandbox   SandboxState          `json:"sandbox"`
+	Status    RunStatus             `json:"status"`
+
+	// Usage Last reported token consumption; missed reports are not reconstructed from history. Cached input and reasoning output are included in input and output respectively. The breakdown is recorded only since collection began; historical usage is not reconstructed.
+	Usage Usage `json:"usage"`
+}
+
+// SessionListItemPhase defines model for SessionListItem.Phase.
+type SessionListItemPhase string
+
 // SessionPage defines model for SessionPage.
 type SessionPage struct {
-	Items      []Session `json:"items"`
-	NextCursor *string   `json:"next_cursor"`
+	Items      []SessionListItem `json:"items"`
+	NextCursor *string           `json:"next_cursor"`
 }
 
 // StatusCounts defines model for StatusCounts.
@@ -2361,6 +2517,9 @@ type GetServicesParams struct {
 
 // ListSessionsParams defines parameters for ListSessions.
 type ListSessionsParams struct {
+	// Exclude Comma-separated fields to omit from each item. Omit the parameter for full sessions. Exclusions do not affect filtering, sort order or cursors.
+	Exclude *[]SessionExclude `form:"exclude,omitempty" json:"exclude,omitempty"`
+
 	// Activity Whether the latest run is unfinished; combined with status using AND.
 	Activity *ListSessionsParamsActivity `form:"activity,omitempty" json:"activity,omitempty"`
 
@@ -5890,6 +6049,18 @@ func NewListSessionsRequest(server string, params *ListSessionsParams) (*http.Re
 		// styled parameters, preserving literal commas as delimiters
 		// per the OpenAPI spec (e.g. "color=blue,black,brown").
 		var rawQueryFragments []string
+
+		if params.Exclude != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "exclude", *params.Exclude, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
 
 		if params.Activity != nil {
 

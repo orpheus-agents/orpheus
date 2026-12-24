@@ -29,6 +29,8 @@ func (a Admission) validateExternal() error {
 
 // A nil ListFilter field means no filter, never SQL NULL matching.
 type ListFilter struct {
+	// Response shape does not affect which rows a cursor selects.
+	OmitFinalMessage   bool       `json:"-"`
 	Namespace          *string    `json:"namespace"`
 	NamespaceContains  *string    `json:"namespace_contains,omitempty"`
 	Profile            *string    `json:"profile,omitempty"`
