@@ -34,6 +34,8 @@ class Server:
         self.path = "/api/session/" + session
         self.experimental = "/api/experimental/session/" + session
         self.fenced = False
+        self.stopping = False
+        self.job_sessions = {session}
         self.write_lock = threading.Lock()
         self.http = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), LoopbackOnly()
@@ -151,6 +153,98 @@ class Server:
                 )
         self.request("/api/credential", "POST", data)
 
+    def jobs(self, since):
+        jobs = self.request(
+            "/api/experimental/job?sessionID=" + self.session + "&descendants=true"
+        )
+        current = [job for job in jobs if job["time"]["started"] >= since]
+        for job in current:
+            self.job_sessions.add(job["sessionID"])
+            if job["kind"] == "subagent":
+                self.job_sessions.add(job["childSessionID"])
+        return current
+
+    def cancel_job(self, job):
+        if job["status"] == "running":
+            self.request(
+                "/api/experimental/job/"
+                + quote(job["id"], safe="")
+                + "/cancel?quiet=true",
+                "POST",
+            )
+
+    def interrupt(self, session):
+        return self.request(
+            "/api/session/" + session + "/interrupt?resume=false", "POST"
+        )
+
+    def settled(self, rows, dead):
+        # A single run can have several executions separated by successful
+        # idle records. Use the first admitted input's clock, even after steer.
+        first = next(
+            (
+                i
+                for i, row in enumerate(rows)
+                if row["type"] == "user"
+                and row.get("metadata", {}).get("orpheus_run_id") == self.run
+            ),
+            None,
+        )
+        if first is None:
+            return None
+        tail = rows[first:]
+        last = next(
+            row
+            for row in reversed(tail)
+            if row["type"] in ("user", "assistant", "synthetic", "idle")
+        )
+        if last["type"] != "idle" and not (self.stopping or dead):
+            return None
+        since = tail[0]["time"]["created"]
+        failure = next(
+            (m for m in tail if m["type"] == "idle" and m["outcome"] != "succeeded"),
+            None,
+        )
+        stop = dead or self.stopping or failure is not None
+        # Read in handoff order: an unconsumed job becomes an inbox notice,
+        # then an active execution. A late resume=false user steer cannot wake it.
+        pending = False
+        persistent = []
+        for job in self.jobs(since):
+            if job["kind"] == "shell" and job.get("persistent"):
+                persistent.append(job)
+                continue
+            pending = True
+            if stop:
+                self.cancel_job(job)
+        if pending and not stop:
+            return None
+        for session in self.job_sessions:
+            path = "/api/session/" + session + "/inbox"
+            for item in self.request(path):
+                if item["type"] == "synthetic" and item["time"]["created"] >= since:
+                    pending = True
+                    if stop:
+                        self.request(path + "/" + quote(item["id"], safe=""), "DELETE")
+        active = self.job_sessions.intersection(self.request("/api/session/active"))
+        if stop:
+            for session in active:
+                self.interrupt(session)
+        if stop or not (pending or active):
+            for job in persistent:
+                self.cancel_job(job)
+        # A cancellation request can race with completion. Confirm removal and
+        # check for a late notification on a fresh snapshot before fencing.
+        if pending or active or persistent or last["type"] != "idle":
+            return None
+        # A fast wake can start AND finish between export and the activity check.
+        latest = self.request(self.path + "/message?order=desc&limit=1")
+        if not latest or latest[0]["id"] != rows[-1]["id"]:
+            return None
+        if self.stopping:
+            return dict(last, outcome="interrupted")
+        return failure or last
+
     def snapshot(self, dead=False):
         if not dead:
             for req in self.request(self.path + "/permission"):
@@ -167,6 +261,7 @@ class Server:
         live = self.request(self.path + "/context")
         export = self.request(self.experimental + "/export")
         rows = export["messages"]
+        terminal = self.settled(rows, dead)
         saved = {m["id"] for m in rows}
         for m in live:
             if m["id"] not in saved and m["type"] in (
@@ -175,17 +270,16 @@ class Server:
                 "shell",
             ):
                 rows.append(m)
-        run = None
-        groups = {}
+        run = last = None
+        group = []
         for m in rows:
             kind = m["type"]
             if kind == "user":
                 run = m.get("metadata", {}).get("orpheus_run_id")
-            if not run:
+                if run:
+                    last = run
+            if run != self.run:
                 continue
-            if run not in groups:
-                groups[run] = []
-            group = groups[run]
             if kind == "user":
                 group.append({k: m[k] for k in ("id", "type", "text", "metadata")})
             elif kind == "assistant":
@@ -226,24 +320,24 @@ class Server:
                         "finish": m.get("finish"),
                     }
                 )
-            elif kind in ("idle", "compaction"):
-                group.append(
-                    {
-                        k: m[k]
-                        for k in ("id", "type", "outcome", "error", "status")
-                        if k in m
-                    }
-                )
-        terminal = any(x["type"] == "idle" for x in groups.get(self.run, []))
+            elif kind == "compaction":
+                group.append({k: m[k] for k in ("id", "type", "status") if k in m})
+        if terminal:
+            group.append(
+                {
+                    k: terminal[k]
+                    for k in ("id", "type", "outcome", "error")
+                    if k in terminal
+                }
+            )
         if terminal or dead:
             self.fenced = True
             self.clean_inbox(self.run)
-        # Historical runs have already been published. Include the latest one
-        # until this run appears, for its final cumulative usage baseline.
-        last = next(reversed(groups), None)
+        # Until this run appears, report only the previous usage baseline.
+        # Its raw idle may precede a quiet cancellation, never reclassify it.
         return {
             "run": last,
-            "messages": groups.get(last, []),
+            "messages": group,
             "tokens": export["info"]["tokens"],
             "fenced": self.fenced,
         }
@@ -266,11 +360,16 @@ class Server:
 
     def clean_inbox(self, owner):
         for row in self.request(self.path + "/inbox"):
-            run = row.get("payload", {}).get("metadata", {}).get("orpheus_run_id")
+            metadata = row.get("payload", {}).get("metadata", {})
+            run = metadata.get("orpheus_run_id")
             if (owner is None and run != self.run) or (
                 owner is not None and run == owner
             ):
-                if not run:
+                # Recovery can leave an undelivered job result from the prior
+                # server. Never admit it as input to a fresh run.
+                if not run and not (
+                    row["type"] == "synthetic" and metadata.get("jobID")
+                ):
                     raise Failure("integrity")
                 self.request(
                     self.path + "/inbox/" + quote(row["id"], safe=""), "DELETE"
@@ -367,7 +466,11 @@ class Server:
         elif method == "snapshot":
             return self.snapshot_frame()
         elif method == "interrupt":
-            return self.request(self.path + "/interrupt?resume=false", "POST")
+            # The root can be idle. Drain its jobs and any racing wakes on
+            # subsequent snapshots within the worker's existing cancel grace.
+            self.stopping = True
+            self.interrupt(self.session)
+            return {"interrupted": True}
         else:
             raise Failure("unknown_method")
         return None

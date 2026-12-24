@@ -252,6 +252,44 @@ func TestLiveOpenCodeDeliveryAndHistory(t *testing.T) {
 		}
 		t.Fatal("missing proven undelivered input", mid)
 	}
+	hasProgress := func(id uuid.UUID, text string) bool {
+		t.Helper()
+		messages, err := store.Messages(ctx, s.Pool, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(messages, func(m store.MessageRecord) bool {
+			return m.Kind != nil && *m.Kind == "progress" && m.Text == text
+		})
+	}
+	action = func(id uuid.UUID) {
+		if !hasProgress(id, "BACKGROUND_STARTED") {
+			return
+		}
+		if _, err := e.sandbox.Run(ctx, `touch "$HOME/workspace/job.release"`); err != nil {
+			t.Fatal(err)
+		}
+		e.Disconnect()
+		e = newOwner()
+		action = nil
+	}
+	background := submit("BACKGROUND_CASE")
+	run(background, "BACKGROUND_RESULT")
+	if !hasProgress(background, "BACKGROUND_STARTED") {
+		t.Fatal("lost intermediate response after automatic wake")
+	}
+	expected = session.Cancelled
+	action = func(id uuid.UUID) {
+		if hasProgress(id, "STOP_JOB_STARTED") {
+			if _, err := s.Cancel(ctx, a.SessionID, id); err != nil {
+				t.Fatal(err)
+			}
+			action = nil
+		}
+	}
+	stopped := submit("STOP_JOB_CASE")
+	run(stopped, "")
+	expected = session.Completed
 	var lateID uuid.UUID
 	action = func(id uuid.UUID) {
 		if gate("late.started") {
@@ -261,6 +299,9 @@ func TestLiveOpenCodeDeliveryAndHistory(t *testing.T) {
 	}
 	late := submit("LATE_CASE")
 	run(late, "HISTORY_OK")
+	if !hasProgress(stopped, "STOP_JOB_STARTED") || gate("unwanted") {
+		t.Fatal("cancelled job leaked into the next run")
+	}
 	verifyRejected(late, lateID)
 	var unseen uuid.UUID
 	action = func(id uuid.UUID) {

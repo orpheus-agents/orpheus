@@ -87,3 +87,36 @@ func TestProjectionUsesNativeMessageIDsAndCumulativeUsage(t *testing.T) {
 		t.Fatal("accepted cross-run native input")
 	}
 }
+
+func TestOnlySettledResponseIsAnAnswer(t *testing.T) {
+	run := uuid.New()
+	d := New(nil, time.Second, 16, new(diagnostic.Redactor), uuid.New(), run, "template", "provider", "model")
+	msg := func(id string) message {
+		return message{ID: id, Type: "assistant", Finish: "stop", Content: []part{{Type: "text", Text: id}}}
+	}
+	p := projection{Run: run.String(), Messages: []message{msg("started")}}
+	check := func(status session.Status, kinds ...string) {
+		t.Helper()
+		snap, err := d.normalize(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn := snap.Turns[0]
+		if turn.Status != status || len(turn.Items) != len(kinds) {
+			t.Fatalf("unexpected turn: %+v", turn)
+		}
+		for i, kind := range kinds {
+			item := turn.Items[i]
+			if item.Kind == nil || *item.Kind != kind || item.NativeID != item.Text+"/0" {
+				t.Fatalf("expected %s, got %+v", kind, item)
+			}
+		}
+	}
+	check(session.Running, "progress")
+	p.Messages = append(p.Messages, msg("result"))
+	check(session.Running, "progress", "progress")
+	p.Messages = append(p.Messages, message{Type: "idle", Outcome: "succeeded"})
+	check(session.Completed, "progress", "answer")
+	p.Messages[2].Outcome = "interrupted"
+	check(session.Cancelled, "progress", "progress")
+}

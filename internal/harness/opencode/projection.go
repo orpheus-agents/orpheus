@@ -54,7 +54,16 @@ func (d *Driver) normalize(p projection) (harness.Snapshot, error) {
 	}
 	t := harness.Turn{NativeID: p.Run, Status: session.Running}
 	itemIndex := 0
-	for _, m := range p.Messages {
+	// A stop can be the model yielding to a background job. Only the
+	// response at the settled end of the run can carry the final answer.
+	answer := -1
+	if n := len(p.Messages); n > 0 && p.Messages[n-1].Type == "idle" && p.Messages[n-1].Outcome == "succeeded" {
+		answer = n - 2
+		for answer >= 0 && p.Messages[answer].Type == "compaction" {
+			answer--
+		}
+	}
+	for index, m := range p.Messages {
 		switch m.Type {
 		case "user":
 			id, ok := strings.CutPrefix(m.ID, "msg_")
@@ -71,7 +80,7 @@ func (d *Driver) normalize(p projection) (harness.Snapshot, error) {
 				case "text":
 					item.Type = "assistant"
 					item.Kind = new("progress")
-					if m.Finish == "stop" {
+					if index == answer && m.Finish == "stop" {
 						item.Kind = new("answer")
 					}
 					item.Text = c.Text
