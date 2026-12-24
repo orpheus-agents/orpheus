@@ -135,7 +135,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int, cursor string, filt
 		if err != nil {
 			return err
 		}
-		out.Items, err = SessionViews(ctx, tx, records[:min(limit, len(records))])
+		out.Items, err = sessionViews(ctx, tx, records[:min(limit, len(records))], filter.OmitFinalMessage)
 		if err != nil {
 			return err
 		}

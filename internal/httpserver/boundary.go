@@ -160,8 +160,8 @@ func Handler(s *store.Store, streams context.Context, metrics *HTTPMetrics) (htt
 				}
 				if routeErr == nil {
 					query, queryErr := url.ParseQuery(r.URL.RawQuery)
-					if queryErr != nil && route.Operation.OperationID == "GetServices" {
-						problem := session.Problem(422, "validation_error", "Malformed service query.")
+					if queryErr != nil && (route.Operation.OperationID == "GetServices" || route.Operation.OperationID == "ListSessions") {
+						problem := session.Problem(422, "validation_error", "Malformed query.")
 						problem.Problem.Details = []session.Detail{{Path: []any{"query"}, Code: "invalid_value"}}
 						writeError(w, problem)
 						return

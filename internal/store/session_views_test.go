@@ -80,7 +80,7 @@ func TestSessionViewsBatch(t *testing.T) {
 	// Deliberately use an order unrelated to UUIDs or run timestamps.
 	slices.Reverse(records)
 	slices.Reverse(expected)
-	views, err := SessionViews(ctx, s.Pool, records)
+	views, err := sessionViews(ctx, s.Pool, records, false)
 	if err != nil || !reflect.DeepEqual(views, expected) {
 		t.Fatalf("batch projections differ: err=%v", err)
 	}
@@ -115,6 +115,17 @@ func TestSessionViewsBatch(t *testing.T) {
 				t.Fatal("list projection differs from expected")
 			}
 		}
+		counter.count.Store(0)
+		compact, err := s.ListSessions(ctx, limit, "", ListFilter{Sort: "last_run_created_at", Order: "desc", OmitFinalMessage: true})
+		if err != nil || counter.count.Load() != 3 {
+			t.Fatalf("page without messages: err=%v queries=%d", err, counter.count.Load())
+		}
+		for i := range page.Items {
+			page.Items[i].FinalMessage = nil
+		}
+		if !reflect.DeepEqual(compact, page) {
+			t.Fatal("omitting final messages changed other fields or the cursor")
+		}
 	}
 	counter.count.Store(0)
 	page, err := s.ListSessions(ctx, 50, "", ListFilter{Namespace: new("missing")})
@@ -137,7 +148,7 @@ func (q failSessionQuery) Query(ctx context.Context, sql string, args ...any) (p
 }
 
 func TestSessionViewsEmptyMissingAndErrors(t *testing.T) {
-	views, err := SessionViews(t.Context(), nil, nil)
+	views, err := sessionViews(t.Context(), nil, nil, false)
 	if err != nil || views == nil || len(views) != 0 {
 		t.Fatal(views, err)
 	}
@@ -151,13 +162,13 @@ func TestSessionViewsEmptyMissingAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SessionViews(ctx, s.Pool, []SessionRecord{record}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := sessionViews(ctx, s.Pool, []SessionRecord{record}, false); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal("missing run", err)
 	}
 	if _, err := s.Pool.Exec(ctx, `INSERT INTO runs(id,session_id,number,status) VALUES($1,$2,1,'completed')`, rid, sid); err != nil {
 		t.Fatal(err)
 	}
-	views, err = SessionViews(ctx, s.Pool, []SessionRecord{record})
+	views, err = sessionViews(ctx, s.Pool, []SessionRecord{record}, false)
 	if err != nil || len(views) != 1 || views[0].FinalMessage != nil {
 		t.Fatal("run without final message", views, err)
 	}
@@ -170,7 +181,7 @@ func TestSessionViewsEmptyMissingAndErrors(t *testing.T) {
 	for _, name := range []string{"LatestRunsForSessions", "MessagesByIDs"} {
 		t.Run(name, func(t *testing.T) {
 			want := errors.New("query failed")
-			_, err := SessionViews(ctx, failSessionQuery{DBTX: s.Pool, name: name, err: want}, []SessionRecord{record})
+			_, err := sessionViews(ctx, failSessionQuery{DBTX: s.Pool, name: name, err: want}, []SessionRecord{record}, false)
 			if !errors.Is(err, want) {
 				t.Fatal("lost query error", err)
 			}

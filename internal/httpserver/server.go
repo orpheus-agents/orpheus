@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,8 +166,12 @@ func (s *Server) GetRun(ctx context.Context, r api.GetRunRequestObject) (api.Get
 	return mapResponse[api.GetRun200JSONResponse](v)
 }
 func (s *Server) ListSessions(ctx context.Context, r api.ListSessionsRequestObject) (api.ListSessionsResponseObject, error) {
+	exclude := value(r.Params.Exclude, nil)
+	omitInstructions := slices.Contains(exclude, api.ConfigurationAgentInstructions)
+	omitHooks := slices.Contains(exclude, api.ConfigurationHooks)
+	omitFinal := slices.Contains(exclude, api.FinalMessage)
 	v, err := s.Store.ListSessions(ctx, value(r.Params.Limit, 50), value(r.Params.Cursor, ""), store.ListFilter{
-		Namespace: r.Params.Namespace, NamespaceContains: r.Params.NamespaceContains,
+		OmitFinalMessage: omitFinal, Namespace: r.Params.Namespace, NamespaceContains: r.Params.NamespaceContains,
 		Profile: r.Params.Profile, Model: r.Params.Model, ModelContains: r.Params.ModelContains,
 		ExternalKey: r.Params.ExternalKey, Status: stringPointer(r.Params.Status), Order: string(value(r.Params.Order, "asc")),
 		Activity: string(value(r.Params.Activity, "all")), Sort: string(value(r.Params.Sort, "created_at")),
@@ -175,7 +180,33 @@ func (s *Server) ListSessions(ctx context.Context, r api.ListSessionsRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return mapResponse[api.ListSessions200JSONResponse](v)
+	// Keep large instruction and hook bodies out of the intermediate JSON.
+	for i := range v.Items {
+		cfg := &v.Items[i].Configuration
+		if omitInstructions {
+			cfg.Agent.Instructions = ""
+		}
+		if omitHooks {
+			cfg.Hooks = session.HooksConfiguration{}
+		}
+	}
+	page, err := mapResponse[api.ListSessions200JSONResponse](v)
+	if err != nil {
+		return nil, err
+	}
+	for i := range page.Items {
+		item := &page.Items[i]
+		if omitInstructions {
+			item.Configuration.Agent.Instructions = nil
+		}
+		if omitHooks {
+			item.Configuration.Hooks = nil
+		}
+		if omitFinal {
+			item.FinalMessage.SetUnspecified()
+		}
+	}
+	return page, nil
 }
 func (s *Server) GetAnalyticsOverview(ctx context.Context, r api.GetAnalyticsOverviewRequestObject) (api.GetAnalyticsOverviewResponseObject, error) {
 	if r.Params.Timezone != nil && *r.Params.Timezone == "" {
