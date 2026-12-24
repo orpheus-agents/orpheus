@@ -51,6 +51,7 @@ func TestExternalQueriesUseIndexes(t *testing.T) {
 	ctx := t.Context()
 	for _, sql := range []string{
 		`INSERT INTO sessions(id,configuration,namespace,external_key) SELECT md5(i::text)::uuid,'{}',CASE WHEN i<=2 THEN 'rare' ELSE 'integration' END,'issue:'||i FROM generate_series(1,50000) i`,
+		`UPDATE sessions SET configuration='{"public":{"agent":{"profile":"review"}}}' WHERE external_key='issue:1111'`,
 		`INSERT INTO runs(id,session_id,number,status,input_fingerprint) SELECT id,id,1,CASE WHEN namespace='rare' THEN 'running' ELSE 'completed' END,external_key FROM sessions`,
 		`INSERT INTO messages(id,session_id,run_id,role,text,delivery_status,registered_sequence,external_key) SELECT id,id,id,'user','hello','delivered',1,external_key FROM sessions`,
 		`INSERT INTO session_events(session_id,sequence,type,data) SELECT id,1,'message.updated',jsonb_build_object('id',id,'run_id',id,'registered_sequence','1','position',NULL) FROM sessions`,
@@ -82,6 +83,19 @@ func TestExternalQueriesUseIndexes(t *testing.T) {
 			}
 		}
 	}
+	t.Run("past sessions by profile", func(t *testing.T) {
+		e := &explainQueries{DBTX: s.Pool, t: t}
+		rows, err := db.New(e).ListSessionsByLatestDesc(ctx, db.ListSessionsByLatestDescParams{
+			Activity: "inactive", Profile: new("review"), FirstPage: true, PageLimit: 51,
+		})
+		if err != nil || len(rows) != 1 || rows[0].ID != sessions[0].ID {
+			t.Fatal(rows, err)
+		}
+		if !strings.Contains(e.plans[0], "sessions_profile") {
+			t.Fatalf("profile index not used: %s", e.plans[0])
+		}
+		assertBoundedPlan(t, e.plans[0])
+	})
 	for _, test := range []struct {
 		name string
 		run  func(*db.Queries) error
