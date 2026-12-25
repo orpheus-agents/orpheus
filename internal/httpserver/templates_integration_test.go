@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,29 +55,34 @@ func TestTemplateHTTP(t *testing.T) {
 		}
 	}
 	checkUnavailable("template_not_found")
-	raw := externalRequest(t, server, "POST", "/api/v1/templates", `{"template_name":"CODEX","description":" \n "}`, "", 201)
+	externalRequest(t, server, "POST", "/api/v1/templates", `{"template_name":"codex"}`, "", 422)
+	raw := externalRequest(t, server, "POST", "/api/v1/templates", `{"harnesses":["codex"],"template_name":"CODEX","description":" \n "}`, "", 201)
 	created := decodeHTTP[templates.Template](t, raw)
-	if !created.Active || created.Name != "codex" || created.Tag != nil || created.Description != nil || strings.Contains(string(raw), "provider-id") {
+	if !slices.Equal(created.Harnesses, []string{"codex"}) || !created.Active || created.Name != "codex" || created.Tag != nil || created.Description != nil || strings.Contains(string(raw), "provider-id") {
 		t.Fatal(string(raw))
 	}
 	if providerCalls != 2 {
 		t.Fatal(providerCalls)
 	}
-	externalRequest(t, server, "POST", "/api/v1/templates", `{"template_name":"team/codex"}`, "", 409)
+	externalRequest(t, server, "POST", "/api/v1/templates", `{"harnesses":["codex"],"template_name":"team/codex"}`, "", 409)
 	path := "/api/v1/templates/" + created.ID.String()
+	for _, value := range []string{`null`, `[]`, `["other"]`, `["codex","codex"]`, `["opencode",null]`, `"opencode"`} {
+		externalRequest(t, server, "POST", "/api/v1/templates", `{"template_name":"codex","harnesses":`+value+`}`, "", 422)
+		externalRequest(t, server, "PATCH", path, `{"harnesses":`+value+`}`, "", 422)
+	}
 	for _, body := range []string{`{}`, `{"active":null}`, `{"name":"change"}`, `{"tag":"v1"}`, `{"unknown":1}`} {
 		externalRequest(t, server, "PATCH", path, body, "", 422)
 	}
 	externalRequest(t, server, "PATCH", path, `{"active":true,"active":false}`, "", 400)
-	externalRequest(t, server, "POST", "/api/v1/templates", `{"template_name":"codex","active":null}`, "", 422)
-	externalRequest(t, server, "POST", "/api/v1/templates", `{"template_name":"codex","tag":"`+uuid.NewString()+`"}`, "", 422)
-	for _, query := range []string{"limit=0", "limit=201", "active=bad", "name=", "name_contains=%20", "name=a&name_contains=a", "name=%00", "cursor=bad", "limit=1&limit=2"} {
+	externalRequest(t, server, "POST", "/api/v1/templates", `{"harnesses":["codex"],"template_name":"codex","active":null}`, "", 422)
+	externalRequest(t, server, "POST", "/api/v1/templates", `{"harnesses":["codex"],"template_name":"codex","tag":"`+uuid.NewString()+`"}`, "", 422)
+	for _, query := range []string{"harness=%ZZ", "harness=unknown", "harness=codex&harness=opencode", "limit=0", "limit=201", "active=bad", "name=", "name_contains=%20", "name=a&name_contains=a", "name=%00", "cursor=bad", "limit=1&limit=2"} {
 		externalRequest(t, server, "GET", "/api/v1/templates?"+query, "", "", 422)
 	}
 	externalRequest(t, server, "GET", "/api/v1/templates/not-a-uuid", "", "", 422)
 	externalRequest(t, server, "GET", "/api/v1/templates/"+uuid.NewString(), "", "", 404)
 	changed := decodeHTTP[templates.Template](t, externalRequest(t, server, "PATCH", path, `{"active":false,"description":" x "}`, "", 200))
-	if changed.Active || *changed.Description != " x " {
+	if !slices.Equal(changed.Harnesses, []string{"codex"}) || changed.Active || *changed.Description != " x " {
 		t.Fatal(changed)
 	}
 	changed = decodeHTTP[templates.Template](t, externalRequest(t, server, "PATCH", path, `{"description":null}`, "", 200))
@@ -89,7 +95,20 @@ func TestTemplateHTTP(t *testing.T) {
 		t.Fatal(page)
 	}
 	checkUnavailable("template_inactive")
-	externalRequest(t, server, "PATCH", path, `{"active":true}`, "", 200)
+	externalRequest(t, server, "PATCH", path, `{"active":true,"harnesses":["opencode"]}`, "", 200)
+	mismatch := externalRequest(t, server, "POST", "/api/v1/sessions", externalBody, key, 422)
+	failure := decodeHTTP[struct{ Error session.Error }](t, mismatch).Error
+	if failure.Code != "validation_error" || len(failure.Details) != 1 || failure.Details[0].Code != "incompatible_harness" {
+		t.Fatal(string(mismatch))
+	}
+	page = decodeHTTP[templates.Page](t, externalRequest(t, server, "GET", "/api/v1/templates?harness=codex", "", "", 200))
+	if len(page.Items) != 0 {
+		t.Fatal(page)
+	}
+	changed = decodeHTTP[templates.Template](t, externalRequest(t, server, "PATCH", path, `{"harnesses":["opencode","codex"]}`, "", 200))
+	if !slices.Equal(changed.Harnesses, []string{"opencode", "codex"}) {
+		t.Fatal(changed)
+	}
 	accepted := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", externalBody, key, 202))
 	externalRequest(t, server, "PATCH", path, `{"active":false}`, "", 200)
 	replay := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", externalBody, key, 202))

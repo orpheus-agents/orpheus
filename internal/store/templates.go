@@ -18,22 +18,25 @@ import (
 )
 
 func templateView(row db.Template) templates.Template {
-	return templates.Template{ID: row.ID, Name: row.Name, TemplateName: row.TemplateName, Tag: row.Tag, Description: row.Description, Active: row.Active}
+	return templates.Template{Harnesses: row.Harnesses, ID: row.ID, Name: row.Name, TemplateName: row.TemplateName, Tag: row.Tag, Description: row.Description, Active: row.Active}
 }
 
-func validateTemplateForAdmission(ctx context.Context, tx pgx.Tx, name string) error {
-	active, err := db.New(tx).GetTemplateForAdmission(ctx, name)
+func validateTemplateForAdmission(ctx context.Context, tx pgx.Tx, name, profile, harness string) error {
+	row, err := db.New(tx).GetTemplateForAdmission(ctx, name)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if active {
-		return nil
-	}
-	code, message := "template_inactive", "Sandbox template is inactive."
-	if errors.Is(err, pgx.ErrNoRows) {
+	kind, code, message := "unknown_template", "template_inactive", "Sandbox template is inactive."
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		code, message = "template_not_found", "Unknown sandbox template."
+	case row.Active && slices.Contains(row.Harnesses, harness):
+		return nil
+	case row.Active:
+		kind, code = "validation_error", "incompatible_harness"
+		message = fmt.Sprintf("Template %s does not support %s required by profile %s.", name, harness, profile)
 	}
-	problem := session.Problem(422, "unknown_template", message)
+	problem := session.Problem(422, kind, message)
 	problem.Problem.Details = []session.Detail{{Path: []any{"body", "configuration", "sandbox", "template"}, Code: code}}
 	return problem
 }
@@ -56,7 +59,7 @@ func (s *Store) CreateTemplate(ctx context.Context, in templates.Input, provider
 	if providerID == "" {
 		return templates.Template{}, errors.New("missing verified AgentBox template ID")
 	}
-	row, err := db.New(s.Pool).CreateTemplate(ctx, db.CreateTemplateParams{ID: uuid.New(), TemplateName: in.TemplateName, Tag: in.Tag, AgentboxTemplateID: providerID, Description: in.Description, Active: in.Active})
+	row, err := db.New(s.Pool).CreateTemplate(ctx, db.CreateTemplateParams{Harnesses: in.Harnesses, ID: uuid.New(), TemplateName: in.TemplateName, Tag: in.Tag, AgentboxTemplateID: providerID, Description: in.Description, Active: in.Active})
 	return templateView(row), templateError(err)
 }
 
@@ -66,7 +69,7 @@ func (s *Store) Template(ctx context.Context, id uuid.UUID) (templates.Template,
 }
 
 func (s *Store) UpdateTemplate(ctx context.Context, id uuid.UUID, patch templates.Patch) (templates.Template, error) {
-	row, err := db.New(s.Pool).UpdateTemplate(ctx, db.UpdateTemplateParams{ID: id, Active: patch.Active, Description: patch.Description, SetDescription: patch.SetDescription})
+	row, err := db.New(s.Pool).UpdateTemplate(ctx, db.UpdateTemplateParams{Harnesses: patch.Harnesses, ID: id, Active: patch.Active, Description: patch.Description, SetDescription: patch.SetDescription})
 	return templateView(row), templateError(err)
 }
 
@@ -113,7 +116,7 @@ func (s *Store) Templates(ctx context.Context, filter templates.Filter, limit in
 	}
 	err := s.Snapshot(ctx, func(tx pgx.Tx) error {
 		q := db.New(tx)
-		rows, err := q.ListTemplates(ctx, db.ListTemplatesParams{Active: filter.Active, ExactName: filter.Name, NamePattern: pattern, FirstPage: cursor == "", Backward: pos.Direction == "prev", PositionName: pos.Name, PositionID: pos.ID, Inclusive: pos.Inclusive, PageLimit: int32(limit)})
+		rows, err := q.ListTemplates(ctx, db.ListTemplatesParams{Harness: filter.Harness, Active: filter.Active, ExactName: filter.Name, NamePattern: pattern, FirstPage: cursor == "", Backward: pos.Direction == "prev", PositionName: pos.Name, PositionID: pos.ID, Inclusive: pos.Inclusive, PageLimit: int32(limit)})
 		if err != nil {
 			return err
 		}
@@ -135,7 +138,7 @@ func (s *Store) Templates(ctx context.Context, filter templates.Filter, limit in
 				}
 				boundary.Name, boundary.ID, boundary.Inclusive = row.Name, row.ID, false
 			}
-			exists, err := q.TemplatePageBoundary(ctx, db.TemplatePageBoundaryParams{Active: filter.Active, ExactName: filter.Name, NamePattern: pattern, PositionName: boundary.Name, PositionID: boundary.ID, Backward: direction == "prev", Inclusive: boundary.Inclusive})
+			exists, err := q.TemplatePageBoundary(ctx, db.TemplatePageBoundaryParams{Harness: filter.Harness, Active: filter.Active, ExactName: filter.Name, NamePattern: pattern, PositionName: boundary.Name, PositionID: boundary.ID, Backward: direction == "prev", Inclusive: boundary.Inclusive})
 			if err != nil {
 				return err
 			}

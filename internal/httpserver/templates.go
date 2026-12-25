@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Server) GetTemplates(ctx context.Context, r api.GetTemplatesRequestObject) (api.GetTemplatesResponseObject, error) {
-	out, err := s.Store.Templates(ctx, templates.Filter{Active: r.Params.Active, Name: r.Params.Name, NameContains: r.Params.NameContains}, value(r.Params.Limit, 50), value(r.Params.Cursor, ""))
+	out, err := s.Store.Templates(ctx, templates.Filter{Harness: r.Params.Harness, Active: r.Params.Active, Name: r.Params.Name, NameContains: r.Params.NameContains}, value(r.Params.Limit, 50), value(r.Params.Cursor, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +27,7 @@ func (s *Server) CreateTemplate(ctx context.Context, r api.CreateTemplateRequest
 	if r.Body == nil {
 		return nil, templates.Invalid("body", "template_name", "required", "A template name is required.")
 	}
-	in, err := templates.Normalize(templates.Input{TemplateName: r.Body.TemplateName, Tag: r.Body.Tag, Description: r.Body.Description, Active: value(r.Body.Active, true)})
+	in, err := templates.Normalize(templates.Input{Harnesses: r.Body.Harnesses, TemplateName: r.Body.TemplateName, Tag: r.Body.Tag, Description: r.Body.Description, Active: value(r.Body.Active, true)})
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (s *Server) CreateTemplate(ctx context.Context, r api.CreateTemplateRequest
 
 func (s *Server) UpdateTemplate(ctx context.Context, r api.UpdateTemplateRequestObject) (api.UpdateTemplateResponseObject, error) {
 	if r.Body == nil {
-		return nil, templates.Invalid("body", "", "required", "Provide active or description.")
+		return nil, templates.Invalid("body", "", "required", "Provide harnesses, active or description.")
 	}
 	patch, err := templates.ParsePatch(*r.Body)
 	if err != nil {

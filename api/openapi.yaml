@@ -423,11 +423,19 @@ components:
               type: array
               items:
                 type: string
+        TemplateHarnesses:
+            type: array
+            description: Harnesses supported by this sandbox image. Order is insignificant.
+            minItems: 1
+            maxItems: 2
+            uniqueItems: true
+            items: {type: string, enum: [codex, opencode], x-go-type: string}
         Template:
             type: object
             additionalProperties: false
-            required: [id, name, template_name, tag, description, active]
+            required: [id, name, template_name, tag, description, active, harnesses]
             properties:
+                harnesses: {$ref: '#/components/schemas/TemplateHarnesses'}
                 id: {type: string, format: uuid}
                 name: {type: string, description: Exact normalized reference including the optional tag.}
                 template_name: {type: string}
@@ -447,8 +455,9 @@ components:
         CreateTemplate:
             type: object
             additionalProperties: false
-            required: [template_name]
+            required: [template_name, harnesses]
             properties:
+                harnesses: {$ref: '#/components/schemas/TemplateHarnesses'}
                 template_name:
                     type: string
                     minLength: 1
@@ -469,6 +478,7 @@ components:
             additionalProperties: false
             minProperties: 1
             properties:
+                harnesses: {$ref: '#/components/schemas/TemplateHarnesses'}
                 description: {type: [string, 'null'], maxLength: 4096}
                 active: {type: boolean}
         ServiceCodes:
@@ -976,7 +986,7 @@ components:
             description: Validation paths start with body, header, query, or path. Hook execution errors identify configuration.hooks.<name>; codes never contain input values or native validator messages.
             properties:
                 code:
-                    enum: [required, invalid_type, invalid_value, unknown_field, template_not_found, template_inactive, template_forbidden, tag_not_found, profile_not_found, profile_inactive, account_inactive]
+                    enum: [required, invalid_type, invalid_value, unknown_field, template_not_found, template_inactive, incompatible_harness, template_forbidden, tag_not_found, profile_not_found, profile_inactive, account_inactive]
                     title: Code
                     type: string
                 path:
@@ -1774,7 +1784,7 @@ components:
                     title: Env From
                     type: array
                 template:
-                    description: Exact active catalog name, including any team slug and tag. Missing or inactive records return 422 unknown_template with detail code template_not_found or template_inactive. Accepted sessions and idempotent replays keep their stored name regardless of subsequent catalog changes.
+                    description: Exact active catalog name, including any team slug and tag. Missing or inactive records return 422 unknown_template with detail code template_not_found or template_inactive. An unsupported profile harness returns 422 validation_error with detail code incompatible_harness. Accepted sessions and idempotent replays keep their stored name regardless of subsequent catalog changes.
                     minLength: 1
                     title: Template
                     type: string
@@ -2655,8 +2665,12 @@ paths:
         get:
             operationId: get_templates
             summary: List registered templates
-            description: Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name from this catalog. Changes do not affect accepted sessions or idempotent replays.
+            description: Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name supporting the profile harness. Changes do not affect accepted sessions or idempotent replays.
             parameters:
+                - in: query
+                  name: harness
+                  description: Only templates that support this harness.
+                  schema: {type: string, enum: [codex, opencode], x-go-type: string}
                 - in: query
                   name: active
                   schema: {type: boolean}
@@ -2736,8 +2750,8 @@ paths:
                 - BrowserSession: []
         patch:
             operationId: update_template
-            summary: Update template activity or description
-            description: Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+            summary: Update template harnesses, activity or description
+            description: Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
             requestBody:
                 required: true
                 content:

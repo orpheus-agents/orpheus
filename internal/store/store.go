@@ -778,7 +778,7 @@ func (s *Store) Accept(ctx context.Context, a Admission) (session.Acceptance, er
 			if err != nil {
 				return err
 			}
-			if err := validateTemplateForAdmission(ctx, tx, resolved.Public.Sandbox.Template); err != nil {
+			if err := validateTemplateForAdmission(ctx, tx, resolved.Public.Sandbox.Template, resolved.Public.Agent.Profile, resolved.Harness); err != nil {
 				return err
 			}
 			id := uuid.New()

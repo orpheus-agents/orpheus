@@ -265,6 +265,7 @@ type Template struct {
 	Active             bool      `json:"active"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
+	Harnesses          []string  `json:"harnesses"`
 }
 
 type ToolCall struct {

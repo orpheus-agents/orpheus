@@ -66,7 +66,7 @@ func TestVerifyTemplate(t *testing.T) {
 					t.Error("unexpected provider call")
 				}
 			})
-			id, err := v.Verify(t.Context(), templates.Input{TemplateName: tc.name, Tag: tc.tag})
+			id, err := v.Verify(t.Context(), templates.Input{Harnesses: []string{"codex"}, TemplateName: tc.name, Tag: tc.tag})
 			if tc.want == 0 {
 				if err != nil || id != "provider-id" {
 					t.Fatal(id, err)
@@ -97,7 +97,7 @@ func TestVerifyProviderFailures(t *testing.T) {
 					w.WriteHeader(status)
 					_, _ = fmt.Fprint(w, "private-provider-key SECRET_RESPONSE")
 				})
-				_, err := v.Verify(t.Context(), templates.Input{TemplateName: "ok"})
+				_, err := v.Verify(t.Context(), templates.Input{Harnesses: []string{"codex"}, TemplateName: "ok"})
 				failure, ok := errors.AsType[*session.APIError](err)
 				want := 503
 				if status == 400 || status == 403 || status == 404 {
@@ -111,7 +111,7 @@ func TestVerifyProviderFailures(t *testing.T) {
 	}
 	for _, body := range []string{`{}`, `null`, `{"templateID":4}`, `{`, strings.Repeat("x", 1024*1024+1)} {
 		v := verifier(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) })
-		if _, err := v.Verify(t.Context(), templates.Input{TemplateName: "ok"}); err == nil {
+		if _, err := v.Verify(t.Context(), templates.Input{Harnesses: []string{"codex"}, TemplateName: "ok"}); err == nil {
 			t.Fatal("malformed response accepted")
 		}
 	}
@@ -119,13 +119,13 @@ func TestVerifyProviderFailures(t *testing.T) {
 
 func TestVerificationDoesNotStartForInvalidTagOrMissingKey(t *testing.T) {
 	v := verifier(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected HTTP call") })
-	for _, in := range []templates.Input{{TemplateName: "ok", Tag: new(uuid.NewString())}, {TemplateName: "bad/name/tag"}} {
+	for _, in := range []templates.Input{{Harnesses: []string{"codex"}, TemplateName: "ok", Tag: new(uuid.NewString())}, {Harnesses: []string{"codex"}, TemplateName: "bad/name/tag"}} {
 		if _, err := v.Verify(t.Context(), in); err == nil {
 			t.Fatal(in)
 		}
 	}
 	v.config.key = ""
-	if _, err := v.Verify(t.Context(), templates.Input{TemplateName: "ok"}); err == nil {
+	if _, err := v.Verify(t.Context(), templates.Input{Harnesses: []string{"codex"}, TemplateName: "ok"}); err == nil {
 		t.Fatal("missing key accepted")
 	}
 }
@@ -133,14 +133,14 @@ func TestVerificationDoesNotStartForInvalidTagOrMissingKey(t *testing.T) {
 func TestVerificationTimeout(t *testing.T) {
 	v := verifier(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	v.client.Timeout = 10 * time.Millisecond
-	_, err := v.Verify(t.Context(), templates.Input{TemplateName: "ok"})
+	_, err := v.Verify(t.Context(), templates.Input{Harnesses: []string{"codex"}, TemplateName: "ok"})
 	failure, ok := errors.AsType[*session.APIError](err)
 	if !ok || failure.Status != 503 {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := v.Verify(ctx, templates.Input{TemplateName: "ok"}); err == nil {
+	if _, err := v.Verify(ctx, templates.Input{Harnesses: []string{"codex"}, TemplateName: "ok"}); err == nil {
 		t.Fatal("cancel ignored")
 	}
 }

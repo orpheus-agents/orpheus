@@ -12,8 +12,8 @@ import (
 )
 
 const createTemplate = `-- name: CreateTemplate :one
-INSERT INTO templates (id, template_name, tag, agentbox_template_id, description, active)
-VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at
+INSERT INTO templates (id, template_name, tag, agentbox_template_id, description, active, harnesses)
+VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at, harnesses
 `
 
 type CreateTemplateParams struct {
@@ -23,6 +23,7 @@ type CreateTemplateParams struct {
 	AgentboxTemplateID string    `json:"agentbox_template_id"`
 	Description        *string   `json:"description"`
 	Active             bool      `json:"active"`
+	Harnesses          []string  `json:"harnesses"`
 }
 
 func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) (Template, error) {
@@ -33,6 +34,7 @@ func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) 
 		arg.AgentboxTemplateID,
 		arg.Description,
 		arg.Active,
+		arg.Harnesses,
 	)
 	var i Template
 	err := row.Scan(
@@ -45,6 +47,7 @@ func (q *Queries) CreateTemplate(ctx context.Context, arg CreateTemplateParams) 
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Harnesses,
 	)
 	return i, err
 }
@@ -62,7 +65,7 @@ func (q *Queries) DeleteTemplate(ctx context.Context, id uuid.UUID) (int64, erro
 }
 
 const getTemplate = `-- name: GetTemplate :one
-SELECT id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at FROM templates WHERE id = $1
+SELECT id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at, harnesses FROM templates WHERE id = $1
 `
 
 func (q *Queries) GetTemplate(ctx context.Context, id uuid.UUID) (Template, error) {
@@ -78,39 +81,47 @@ func (q *Queries) GetTemplate(ctx context.Context, id uuid.UUID) (Template, erro
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Harnesses,
 	)
 	return i, err
 }
 
 const getTemplateForAdmission = `-- name: GetTemplateForAdmission :one
-SELECT active FROM templates WHERE name = $1 FOR SHARE
+SELECT active, harnesses FROM templates WHERE name = $1 FOR SHARE
 `
 
-func (q *Queries) GetTemplateForAdmission(ctx context.Context, name string) (bool, error) {
+type GetTemplateForAdmissionRow struct {
+	Active    bool     `json:"active"`
+	Harnesses []string `json:"harnesses"`
+}
+
+func (q *Queries) GetTemplateForAdmission(ctx context.Context, name string) (GetTemplateForAdmissionRow, error) {
 	row := q.db.QueryRow(ctx, getTemplateForAdmission, name)
-	var active bool
-	err := row.Scan(&active)
-	return active, err
+	var i GetTemplateForAdmissionRow
+	err := row.Scan(&i.Active, &i.Harnesses)
+	return i, err
 }
 
 const listTemplates = `-- name: ListTemplates :many
-SELECT id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at FROM templates
-WHERE ($1::boolean IS NULL OR active = $1)
-  AND ($2::text IS NULL OR name = $2)
-  AND ($3::text IS NULL OR name ILIKE $3 ESCAPE '\')
-  AND ($4::boolean OR
-      (NOT $5::boolean AND (name, id) > ($6::text COLLATE "C", $7::uuid)) OR
-      ($5::boolean AND (name, id) < ($6::text COLLATE "C", $7::uuid)) OR
-      ($8::boolean AND (name, id) = ($6::text COLLATE "C", $7::uuid)))
+SELECT id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at, harnesses FROM templates
+WHERE ($1::text IS NULL OR $1::text = ANY(harnesses))
+  AND ($2::boolean IS NULL OR active = $2)
+  AND ($3::text IS NULL OR name = $3)
+  AND ($4::text IS NULL OR name ILIKE $4 ESCAPE '\')
+  AND ($5::boolean OR
+      (NOT $6::boolean AND (name, id) > ($7::text COLLATE "C", $8::uuid)) OR
+      ($6::boolean AND (name, id) < ($7::text COLLATE "C", $8::uuid)) OR
+      ($9::boolean AND (name, id) = ($7::text COLLATE "C", $8::uuid)))
 ORDER BY
-    CASE WHEN NOT $5::boolean THEN name END ASC,
-    CASE WHEN $5::boolean THEN name END DESC,
-    CASE WHEN NOT $5::boolean THEN id END ASC,
-    CASE WHEN $5::boolean THEN id END DESC
-LIMIT $9
+    CASE WHEN NOT $6::boolean THEN name END ASC,
+    CASE WHEN $6::boolean THEN name END DESC,
+    CASE WHEN NOT $6::boolean THEN id END ASC,
+    CASE WHEN $6::boolean THEN id END DESC
+LIMIT $10
 `
 
 type ListTemplatesParams struct {
+	Harness      *string   `json:"harness"`
 	Active       *bool     `json:"active"`
 	ExactName    *string   `json:"exact_name"`
 	NamePattern  *string   `json:"name_pattern"`
@@ -124,6 +135,7 @@ type ListTemplatesParams struct {
 
 func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([]Template, error) {
 	rows, err := q.db.Query(ctx, listTemplates,
+		arg.Harness,
 		arg.Active,
 		arg.ExactName,
 		arg.NamePattern,
@@ -151,6 +163,7 @@ func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([
 			&i.Active,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Harnesses,
 		); err != nil {
 			return nil, err
 		}
@@ -165,16 +178,18 @@ func (q *Queries) ListTemplates(ctx context.Context, arg ListTemplatesParams) ([
 const templatePageBoundary = `-- name: TemplatePageBoundary :one
 SELECT EXISTS (
     SELECT 1 FROM templates
-    WHERE ($1::boolean IS NULL OR active = $1)
-      AND ($2::text IS NULL OR name = $2)
-      AND ($3::text IS NULL OR name ILIKE $3 ESCAPE '\')
-      AND (($4::boolean AND (name, id) < ($5::text COLLATE "C", $6::uuid)) OR
-          (NOT $4::boolean AND (name, id) > ($5::text COLLATE "C", $6::uuid)) OR
-          ($7::boolean AND (name, id) = ($5::text COLLATE "C", $6::uuid)))
+    WHERE ($1::text IS NULL OR $1::text = ANY(harnesses))
+      AND ($2::boolean IS NULL OR active = $2)
+      AND ($3::text IS NULL OR name = $3)
+      AND ($4::text IS NULL OR name ILIKE $4 ESCAPE '\')
+      AND (($5::boolean AND (name, id) < ($6::text COLLATE "C", $7::uuid)) OR
+          (NOT $5::boolean AND (name, id) > ($6::text COLLATE "C", $7::uuid)) OR
+          ($8::boolean AND (name, id) = ($6::text COLLATE "C", $7::uuid)))
 ) AS available
 `
 
 type TemplatePageBoundaryParams struct {
+	Harness      *string   `json:"harness"`
 	Active       *bool     `json:"active"`
 	ExactName    *string   `json:"exact_name"`
 	NamePattern  *string   `json:"name_pattern"`
@@ -186,6 +201,7 @@ type TemplatePageBoundaryParams struct {
 
 func (q *Queries) TemplatePageBoundary(ctx context.Context, arg TemplatePageBoundaryParams) (bool, error) {
 	row := q.db.QueryRow(ctx, templatePageBoundary,
+		arg.Harness,
 		arg.Active,
 		arg.ExactName,
 		arg.NamePattern,
@@ -201,13 +217,15 @@ func (q *Queries) TemplatePageBoundary(ctx context.Context, arg TemplatePageBoun
 
 const updateTemplate = `-- name: UpdateTemplate :one
 UPDATE templates SET
-    active = COALESCE($1::boolean, active),
-    description = CASE WHEN $2::boolean THEN $3::text ELSE description END,
+    harnesses = COALESCE($1::text[], harnesses),
+    active = COALESCE($2::boolean, active),
+    description = CASE WHEN $3::boolean THEN $4::text ELSE description END,
     updated_at = clock_timestamp()
-WHERE id = $4 RETURNING id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at
+WHERE id = $5 RETURNING id, template_name, tag, name, agentbox_template_id, description, active, created_at, updated_at, harnesses
 `
 
 type UpdateTemplateParams struct {
+	Harnesses      []string  `json:"harnesses"`
 	Active         *bool     `json:"active"`
 	SetDescription bool      `json:"set_description"`
 	Description    *string   `json:"description"`
@@ -216,6 +234,7 @@ type UpdateTemplateParams struct {
 
 func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) (Template, error) {
 	row := q.db.QueryRow(ctx, updateTemplate,
+		arg.Harnesses,
 		arg.Active,
 		arg.SetDescription,
 		arg.Description,
@@ -232,6 +251,7 @@ func (q *Queries) UpdateTemplate(ctx context.Context, arg UpdateTemplateParams) 
 		&i.Active,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Harnesses,
 	)
 	return i, err
 }

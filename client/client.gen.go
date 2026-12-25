@@ -277,23 +277,26 @@ func (e ErrorPhase) Valid() bool {
 
 // Defines values for ErrorDetailCode.
 const (
-	AccountInactive   ErrorDetailCode = "account_inactive"
-	InvalidType       ErrorDetailCode = "invalid_type"
-	InvalidValue      ErrorDetailCode = "invalid_value"
-	ProfileInactive   ErrorDetailCode = "profile_inactive"
-	ProfileNotFound   ErrorDetailCode = "profile_not_found"
-	Required          ErrorDetailCode = "required"
-	TagNotFound       ErrorDetailCode = "tag_not_found"
-	TemplateForbidden ErrorDetailCode = "template_forbidden"
-	TemplateInactive  ErrorDetailCode = "template_inactive"
-	TemplateNotFound  ErrorDetailCode = "template_not_found"
-	UnknownField      ErrorDetailCode = "unknown_field"
+	AccountInactive     ErrorDetailCode = "account_inactive"
+	IncompatibleHarness ErrorDetailCode = "incompatible_harness"
+	InvalidType         ErrorDetailCode = "invalid_type"
+	InvalidValue        ErrorDetailCode = "invalid_value"
+	ProfileInactive     ErrorDetailCode = "profile_inactive"
+	ProfileNotFound     ErrorDetailCode = "profile_not_found"
+	Required            ErrorDetailCode = "required"
+	TagNotFound         ErrorDetailCode = "tag_not_found"
+	TemplateForbidden   ErrorDetailCode = "template_forbidden"
+	TemplateInactive    ErrorDetailCode = "template_inactive"
+	TemplateNotFound    ErrorDetailCode = "template_not_found"
+	UnknownField        ErrorDetailCode = "unknown_field"
 )
 
 // Valid indicates whether the value is a known member of the ErrorDetailCode enum.
 func (e ErrorDetailCode) Valid() bool {
 	switch e {
 	case AccountInactive:
+		return true
+	case IncompatibleHarness:
 		return true
 	case InvalidType:
 		return true
@@ -1627,6 +1630,9 @@ type CreateTemplate struct {
 	Active      *bool   `json:"active,omitempty"`
 	Description *string `json:"description,omitempty"`
 
+	// Harnesses Harnesses supported by this sandbox image. Order is insignificant.
+	Harnesses TemplateHarnesses `json:"harnesses"`
+
 	// Tag Normalized to lowercase; UUID build references are rejected. Omission or null checks default but stores an untagged reference.
 	Tag *string `json:"tag,omitempty"`
 
@@ -2054,7 +2060,7 @@ type SandboxInput struct {
 	// Services Session service codes. The worker resolves them using its current service configuration when preparing the harness or a hook.
 	Services *ServiceCodes `json:"services,omitempty"`
 
-	// Template Exact active catalog name, including any team slug and tag. Missing or inactive records return 422 unknown_template with detail code template_not_found or template_inactive. Accepted sessions and idempotent replays keep their stored name regardless of subsequent catalog changes.
+	// Template Exact active catalog name, including any team slug and tag. Missing or inactive records return 422 unknown_template with detail code template_not_found or template_inactive. An unsupported profile harness returns 422 validation_error with detail code incompatible_harness. Accepted sessions and idempotent replays keep their stored name regardless of subsequent catalog changes.
 	Template string `json:"template"`
 }
 
@@ -2292,15 +2298,21 @@ type StatusCounts struct {
 
 // Template defines model for Template.
 type Template struct {
-	Active      bool               `json:"active"`
-	Description *string            `json:"description"`
-	ID          openapi_types.UUID `json:"id"`
+	Active      bool    `json:"active"`
+	Description *string `json:"description"`
+
+	// Harnesses Harnesses supported by this sandbox image. Order is insignificant.
+	Harnesses TemplateHarnesses  `json:"harnesses"`
+	ID        openapi_types.UUID `json:"id"`
 
 	// Name Exact normalized reference including the optional tag.
 	Name         string  `json:"name"`
 	Tag          *string `json:"tag"`
 	TemplateName string  `json:"template_name"`
 }
+
+// TemplateHarnesses Harnesses supported by this sandbox image. Order is insignificant.
+type TemplateHarnesses = []string
 
 // Templates defines model for Templates.
 type Templates struct {
@@ -2623,7 +2635,9 @@ type SendMessageParams struct {
 
 // GetTemplatesParams defines parameters for GetTemplates.
 type GetTemplatesParams struct {
-	Active *bool `form:"active,omitempty" json:"active,omitempty"`
+	// Harness Only templates that support this harness.
+	Harness *string `form:"harness,omitempty" json:"harness,omitempty"`
+	Active  *bool   `form:"active,omitempty" json:"active,omitempty"`
 
 	// Name Exact case-sensitive reference. Incompatible with name_contains.
 	Name *string `form:"name,omitempty" json:"name,omitempty"`
@@ -3727,7 +3741,7 @@ type ClientInterface interface {
 
 	// GetTemplates List registered templates
 	//
-	// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name from this catalog. Changes do not affect accepted sessions or idempotent replays.
+	// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name supporting the profile harness. Changes do not affect accepted sessions or idempotent replays.
 	//
 	// Corresponds with GET /api/v1/templates (the `GetTemplates` operationId).
 	GetTemplates(ctx context.Context, params *GetTemplatesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3762,18 +3776,18 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/templates/{id} (the `GetTemplate` operationId).
 	GetTemplate(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UpdateTemplateWithBody Update template activity or description
+	// UpdateTemplateWithBody Update template harnesses, activity or description
 	//
-	// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+	// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PATCH /api/v1/templates/{id} (the `UpdateTemplate` operationId).
 	UpdateTemplateWithBody(ctx context.Context, id openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UpdateTemplate Update template activity or description
+	// UpdateTemplate Update template harnesses, activity or description
 	//
-	// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+	// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -4573,7 +4587,7 @@ func (c *Client) SendMessage(ctx context.Context, sid openapi_types.UUID, rid op
 
 // GetTemplates List registered templates
 //
-// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name from this catalog. Changes do not affect accepted sessions or idempotent replays.
+// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name supporting the profile harness. Changes do not affect accepted sessions or idempotent replays.
 //
 // Corresponds with GET /api/v1/templates (the `GetTemplates` operationId).
 func (c *Client) GetTemplates(ctx context.Context, params *GetTemplatesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4658,9 +4672,9 @@ func (c *Client) GetTemplate(ctx context.Context, id openapi_types.UUID, reqEdit
 	return c.Client.Do(req)
 }
 
-// UpdateTemplateWithBody Update template activity or description
+// UpdateTemplateWithBody Update template harnesses, activity or description
 //
-// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4677,9 +4691,9 @@ func (c *Client) UpdateTemplateWithBody(ctx context.Context, id openapi_types.UU
 	return c.Client.Do(req)
 }
 
-// UpdateTemplate Update template activity or description
+// UpdateTemplate Update template harnesses, activity or description
 //
-// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -7045,6 +7059,18 @@ func NewGetTemplatesRequest(server string, params *GetTemplatesParams) (*http.Re
 		// per the OpenAPI spec (e.g. "color=blue,black,brown").
 		var rawQueryFragments []string
 
+		if params.Harness != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "harness", *params.Harness, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if params.Active != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "active", *params.Active, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
@@ -7807,7 +7833,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetTemplatesWithResponse List registered templates
 	//
-	// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name from this catalog. Changes do not affect accepted sessions or idempotent replays.
+	// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name supporting the profile harness. Changes do not affect accepted sessions or idempotent replays.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7848,18 +7874,18 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /api/v1/templates/{id} (the `GetTemplate` operationId).
 	GetTemplateWithResponse(ctx context.Context, id openapi_types.UUID, reqEditors ...RequestEditorFn) (*GetTemplateHTTPResponse, error)
 
-	// UpdateTemplateWithBodyWithResponse Update template activity or description
+	// UpdateTemplateWithBodyWithResponse Update template harnesses, activity or description
 	//
-	// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+	// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PATCH /api/v1/templates/{id} (the `UpdateTemplate` operationId).
 	UpdateTemplateWithBodyWithResponse(ctx context.Context, id openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateTemplateHTTPResponse, error)
 
-	// UpdateTemplateWithResponse Update template activity or description
+	// UpdateTemplateWithResponse Update template harnesses, activity or description
 	//
-	// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+	// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -11330,7 +11356,7 @@ func (c *ClientWithResponses) SendMessageWithResponse(ctx context.Context, sid o
 
 // GetTemplatesWithResponse List registered templates
 //
-// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name from this catalog. Changes do not affect accepted sessions or idempotent replays.
+// Database catalog ordered by (name, id). Filters are bound to opaque forward/backward cursors; no provider calls. New sessions require an exact active name supporting the profile harness. Changes do not affect accepted sessions or idempotent replays.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -11401,9 +11427,9 @@ func (c *ClientWithResponses) GetTemplateWithResponse(ctx context.Context, id op
 	return ParseGetTemplateHTTPResponse(rsp)
 }
 
-// UpdateTemplateWithBodyWithResponse Update template activity or description
+// UpdateTemplateWithBodyWithResponse Update template harnesses, activity or description
 //
-// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -11416,9 +11442,9 @@ func (c *ClientWithResponses) UpdateTemplateWithBodyWithResponse(ctx context.Con
 	return ParseUpdateTemplateHTTPResponse(rsp)
 }
 
-// UpdateTemplateWithResponse Update template activity or description
+// UpdateTemplateWithResponse Update template harnesses, activity or description
 //
-// Name and tag are immutable. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
+// Name and tag are immutable. Supplying harnesses replaces the entire list. Empty or whitespace-only descriptions become null. No AgentBox lookup. Browser writes require Origin and X-Orpheus-CSRF.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

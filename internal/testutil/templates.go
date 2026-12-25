@@ -15,7 +15,7 @@ import (
 func RegisterTemplate(t *testing.T, pool *pgxpool.Pool, name string) uuid.UUID {
 	t.Helper()
 	templateName, tag, tagged := strings.Cut(name, ":")
-	input := db.CreateTemplateParams{ID: uuid.New(), TemplateName: templateName, AgentboxTemplateID: templateName, Active: true}
+	input := db.CreateTemplateParams{Harnesses: []string{"codex", "opencode"}, ID: uuid.New(), TemplateName: templateName, AgentboxTemplateID: templateName, Active: true}
 	if tagged {
 		input.Tag = &tag
 	}
