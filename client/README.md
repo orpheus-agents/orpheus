@@ -128,7 +128,8 @@ account activity, exact template and harness support through two catalog reads.
 Use `errors.AsType[*client.ProfileTemplateError](err)` to identify a rejected
 selection and inspect its `Code`. A failed lookup does not establish a mismatch.
 `*client.CatalogResponseError` includes the catalog and HTTP status for unexpected
-responses. Transport and decoding errors retain their causes.
+responses, including missing or null activity flags. Request errors retain
+their causes.
 
 The result describes the catalog at lookup time. Session creation checks the
 selection again under database locks.

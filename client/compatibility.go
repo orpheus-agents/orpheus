@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"slices"
@@ -33,56 +34,88 @@ func (e *CatalogResponseError) Error() string {
 	return fmt.Sprintf("invalid %s catalog response (HTTP %d)", e.Catalog, e.StatusCode)
 }
 
+// selectionEntry only decodes fields used by the preflight check. The generated
+// response types cannot distinguish missing or null flags from explicit false.
+type selectionEntry struct {
+	Name          string            `json:"name"`
+	Active        *bool             `json:"active"`
+	AccountActive *bool             `json:"account_active"`
+	Harness       ProfileHarness    `json:"harness"`
+	Harnesses     TemplateHarnesses `json:"harnesses"`
+}
+
+func exactSelection(res *http.Response, catalog, name string) (*selectionEntry, error) {
+	invalid := &CatalogResponseError{catalog, res.StatusCode}
+	if res.StatusCode != http.StatusOK {
+		return nil, invalid
+	}
+	var page struct {
+		Items      []selectionEntry `json:"items"`
+		NextCursor *string          `json:"next_cursor"`
+		PrevCursor *string          `json:"prev_cursor"`
+	}
+	if json.UnmarshalRead(res.Body, &page) != nil || page.Items == nil || len(page.Items) > 1 || page.NextCursor != nil || page.PrevCursor != nil {
+		return nil, invalid
+	}
+	if len(page.Items) == 0 {
+		return nil, nil
+	}
+	item := &page.Items[0]
+	if item.Name != name || item.Active == nil {
+		return nil, invalid
+	}
+	return item, nil
+}
+
 // ValidateProfileTemplate checks an exact selection against the current catalogs.
 // Session creation checks the pair again in its own transaction.
 func (c *Client) ValidateProfileTemplate(ctx context.Context, profile, template string) error {
-	api := ClientWithResponses{ClientInterface: c}
-	profiles, err := api.GetProfilesWithResponse(ctx, &GetProfilesParams{Name: &profile})
-	if err != nil {
-		return fmt.Errorf("get profile: %w", err)
-	}
-	pp := profiles.JSON200
-	if profiles.StatusCode() != http.StatusOK || pp == nil || pp.Items == nil || len(pp.Items) > 1 || len(pp.Items) == 1 && pp.Items[0].Name != profile {
-		return &CatalogResponseError{"profiles", profiles.StatusCode()}
-	}
 	reject := func(code ErrorDetailCode) *ProfileTemplateError {
 		return &ProfileTemplateError{Code: code, Profile: profile, Template: template}
 	}
-	if len(pp.Items) == 0 {
+	profiles, err := c.GetProfiles(ctx, &GetProfilesParams{Name: &profile})
+	if err != nil {
+		return fmt.Errorf("get profile: %w", err)
+	}
+	p, err := exactSelection(profiles, "profiles", profile)
+	_ = profiles.Body.Close()
+	if err != nil {
+		return err
+	}
+	if p == nil {
 		return reject(ProfileNotFound)
 	}
-	p := pp.Items[0]
-	if !p.Active {
+	if p.AccountActive == nil || !p.Harness.Valid() {
+		return &CatalogResponseError{"profiles", profiles.StatusCode}
+	}
+	if !*p.Active {
 		return reject(ProfileInactive)
 	}
-	if !p.AccountActive {
+	if !*p.AccountActive {
 		return reject(AccountInactive)
 	}
-	if !p.Harness.Valid() {
-		return &CatalogResponseError{"profiles", profiles.StatusCode()}
-	}
 
-	templates, err := api.GetTemplatesWithResponse(ctx, &GetTemplatesParams{Name: &template})
+	templates, err := c.GetTemplates(ctx, &GetTemplatesParams{Name: &template})
 	if err != nil {
 		return fmt.Errorf("get template: %w", err)
 	}
-	tp := templates.JSON200
-	if templates.StatusCode() != http.StatusOK || tp == nil || tp.Items == nil || len(tp.Items) > 1 || len(tp.Items) == 1 && tp.Items[0].Name != template {
-		return &CatalogResponseError{"templates", templates.StatusCode()}
+	t, err := exactSelection(templates, "templates", template)
+	_ = templates.Body.Close()
+	if err != nil {
+		return err
 	}
-	if len(tp.Items) == 0 {
+	if t == nil {
 		return reject(TemplateNotFound)
 	}
-	t := tp.Items[0]
 	if len(t.Harnesses) == 0 || len(t.Harnesses) > 2 {
-		return &CatalogResponseError{"templates", templates.StatusCode()}
+		return &CatalogResponseError{"templates", templates.StatusCode}
 	}
 	for i, h := range t.Harnesses {
 		if !ProfileHarness(h).Valid() || slices.Contains(t.Harnesses[:i], h) {
-			return &CatalogResponseError{"templates", templates.StatusCode()}
+			return &CatalogResponseError{"templates", templates.StatusCode}
 		}
 	}
-	if !t.Active {
+	if !*t.Active {
 		return reject(TemplateInactive)
 	}
 	if !slices.Contains(t.Harnesses, string(p.Harness)) {

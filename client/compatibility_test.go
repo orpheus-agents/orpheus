@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,8 +25,8 @@ func TestValidateProfileTemplate(t *testing.T) {
 		{"universal codex", profile, both, ""},
 		{"universal opencode", other, both, ""},
 		{"missing profile", "", template, client.ProfileNotFound},
-		{"inactive profile", `{"name":"fast","active":false}`, template, client.ProfileInactive},
-		{"inactive account", `{"name":"fast","active":true,"account_active":false}`, template, client.AccountInactive},
+		{"inactive profile", `{"name":"fast","active":false,"account_active":true,"harness":"codex"}`, template, client.ProfileInactive},
+		{"inactive account", `{"name":"fast","active":true,"account_active":false,"harness":"codex"}`, template, client.AccountInactive},
 		{"missing template", profile, "", client.TemplateNotFound},
 		{"inactive template", profile, `{"name":"team/base:v1","active":false,"harnesses":["codex"]}`, client.TemplateInactive},
 		{"mismatch", other, template, client.IncompatibleHarness},
@@ -113,5 +114,43 @@ func TestMalformedTemplateHarnesses(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestMissingCatalogActivity(t *testing.T) {
+	for _, tc := range []struct{ catalog, field string }{
+		{"profiles", "active"}, {"profiles", "account_active"}, {"templates", "active"},
+	} {
+		for _, null := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%s/null=%t", tc.catalog, tc.field, null), func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					item := map[string]any{"name": "fast", "active": true, "account_active": true, "harness": "codex"}
+					if r.URL.Path == "/api/v1/templates" {
+						item = map[string]any{"name": "base", "active": true, "harnesses": []string{"codex"}}
+					}
+					if r.URL.Path == "/api/v1/"+tc.catalog {
+						if null {
+							item[tc.field] = nil
+						} else {
+							delete(item, tc.field)
+						}
+					}
+					if err := json.MarshalWrite(w, map[string]any{"items": []any{item}}); err != nil {
+						t.Error(err)
+					}
+				}))
+				defer server.Close()
+				c, err := client.NewClient(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = c.ValidateProfileTemplate(t.Context(), "fast", "base")
+				failure, ok := errors.AsType[*client.CatalogResponseError](err)
+				if !ok || failure.Catalog != tc.catalog {
+					t.Fatal(err)
+				}
+			})
+		}
 	}
 }
