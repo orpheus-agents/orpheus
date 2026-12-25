@@ -28,7 +28,10 @@ func (e *ProfileTemplateError) Error() string {
 type CatalogResponseError struct {
 	Catalog    string
 	StatusCode int
+	cause      error
 }
+
+func (e *CatalogResponseError) Unwrap() error { return e.cause }
 
 func (e *CatalogResponseError) Error() string {
 	return fmt.Sprintf("invalid %s catalog response (HTTP %d)", e.Catalog, e.StatusCode)
@@ -45,7 +48,7 @@ type selectionEntry struct {
 }
 
 func exactSelection(res *http.Response, catalog, name string) (*selectionEntry, error) {
-	invalid := &CatalogResponseError{catalog, res.StatusCode}
+	invalid := &CatalogResponseError{Catalog: catalog, StatusCode: res.StatusCode}
 	if res.StatusCode != http.StatusOK {
 		return nil, invalid
 	}
@@ -54,7 +57,11 @@ func exactSelection(res *http.Response, catalog, name string) (*selectionEntry, 
 		NextCursor *string          `json:"next_cursor"`
 		PrevCursor *string          `json:"prev_cursor"`
 	}
-	if json.UnmarshalRead(res.Body, &page) != nil || page.Items == nil || len(page.Items) > 1 || page.NextCursor != nil || page.PrevCursor != nil {
+	if err := json.UnmarshalRead(res.Body, &page); err != nil {
+		invalid.cause = err
+		return nil, invalid
+	}
+	if page.Items == nil || len(page.Items) > 1 || page.NextCursor != nil || page.PrevCursor != nil {
 		return nil, invalid
 	}
 	if len(page.Items) == 0 {
@@ -86,7 +93,7 @@ func (c *Client) ValidateProfileTemplate(ctx context.Context, profile, template 
 		return reject(ProfileNotFound)
 	}
 	if p.AccountActive == nil || !p.Harness.Valid() {
-		return &CatalogResponseError{"profiles", profiles.StatusCode}
+		return &CatalogResponseError{Catalog: "profiles", StatusCode: profiles.StatusCode}
 	}
 	if !*p.Active {
 		return reject(ProfileInactive)
@@ -108,11 +115,11 @@ func (c *Client) ValidateProfileTemplate(ctx context.Context, profile, template 
 		return reject(TemplateNotFound)
 	}
 	if len(t.Harnesses) == 0 || len(t.Harnesses) > 2 {
-		return &CatalogResponseError{"templates", templates.StatusCode}
+		return &CatalogResponseError{Catalog: "templates", StatusCode: templates.StatusCode}
 	}
 	for i, h := range t.Harnesses {
 		if !ProfileHarness(h).Valid() || slices.Contains(t.Harnesses[:i], h) {
-			return &CatalogResponseError{"templates", templates.StatusCode}
+			return &CatalogResponseError{Catalog: "templates", StatusCode: templates.StatusCode}
 		}
 	}
 	if !*t.Active {

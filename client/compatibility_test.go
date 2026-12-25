@@ -5,9 +5,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/orpheus-agents/orpheus/client"
 )
@@ -153,4 +156,42 @@ func TestMissingCatalogActivity(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Fail after a successful HTTP status, while the decoder is reading the page.
+func TestCatalogBodyFailure(t *testing.T) {
+	for _, catalog := range []string{"profiles", "templates"} {
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded, nil} {
+			t.Run(fmt.Sprintf("%s/%v", catalog, cause), func(t *testing.T) {
+				c, err := client.NewClient("https://example.test", client.WithHTTPClient(catalogTransport{catalog, cause}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = c.ValidateProfileTemplate(t.Context(), "fast", "base")
+				failure, ok := errors.AsType[*client.CatalogResponseError](err)
+				if !ok || failure.Catalog != catalog || strings.Contains(err.Error(), "private") {
+					t.Fatal(err)
+				}
+				if cause != nil && !errors.Is(err, cause) {
+					t.Fatalf("lost cause: %v", err)
+				}
+			})
+		}
+	}
+}
+
+type catalogTransport struct {
+	catalog string
+	cause   error
+}
+
+func (tr catalogTransport) Do(r *http.Request) (*http.Response, error) {
+	var body io.Reader = strings.NewReader(`{"items":[{"name":"fast","active":true,"account_active":true,"harness":"codex"}]}`)
+	if r.URL.Path == "/api/v1/"+tr.catalog {
+		body = strings.NewReader(`{"private":`)
+		if tr.cause != nil {
+			body = io.MultiReader(body, iotest.ErrReader(tr.cause))
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
 }
