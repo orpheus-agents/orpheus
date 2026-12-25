@@ -17,13 +17,13 @@ Read [README.md](README.md).
 * API-first workflow: spec, `make generate`, implementation, tests.
 * Run `make fix gofix check` after completing the implementation.
 * Pull requests:
-  * Make sure CI passes before merging.
   * Request a review from `@OrpheusReview` on every PR.
+  * Merge only after CI passes and `@OrpheusReview` finishes reviewing the latest commit, subject to the round 7 exception below.
 * PR reviews:
-  * Evaluate each comment and address constructive feedback.
-  * Wait for the review to finish before pushing changes. A new push resets the review.
-  * Reply to every comment, resolve each thread, then request another review.
-  * Aim for a review with no new comments. Limit each PR to 7 review rounds.
+  * Wait for the review to finish before pushing changes. Pushing changes mid-review cancels it and requires a new review request.
+  * Evaluate each comment and push fixes for constructive feedback. Reply to every comment and resolve each thread.
+  * If the reviewer raised issues in rounds 1–6, request another review after pushing fixes and resolving all threads. After round 7, push any final fixes and wait for CI to pass. The seventh review satisfies the review requirement for those fixes.
+  * Aim for a review with no findings within 7 rounds per PR.
 
 # Harness history
 * Identify compactions by their committed native records. Preserve a known position when a later snapshot cannot establish the index.
