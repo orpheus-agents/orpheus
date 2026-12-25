@@ -18,12 +18,12 @@ Read [README.md](README.md).
 * Run `make fix gofix check` after completing the implementation.
 * Pull requests:
   * Request a review from `@OrpheusReview` on every PR.
-  * Merge only after CI passes and `@OrpheusReview` finishes reviewing the latest commit, subject to the round 7 exception below.
+  * Before merging, wait for CI to pass and `@OrpheusReview` to finish reviewing the latest commit. The only exception to the review requirement is for final fixes after round 7.
 * PR reviews:
   * Wait for the review to finish before pushing changes. Pushing changes mid-review cancels it and requires a new review request.
-  * Evaluate each comment and push fixes for constructive feedback. Reply to every comment and resolve each thread.
-  * If the reviewer raised issues in rounds 1–6, request another review after pushing fixes and resolving all threads. After round 7, push any final fixes and wait for CI to pass. The seventh review satisfies the review requirement for those fixes.
-  * Aim for a review with no findings within 7 rounds per PR.
+  * Evaluate every comment and fix valid issues. Push the fixes, reply to each comment and resolve each thread. Explain any decisions to decline feedback.
+  * If you pushed changes after rounds 1–6, request another review after resolving all threads. If it is unchanged, the completed review still applies.
+  * Aim for a review with no findings. Never request more than 7 rounds per PR, including the first review. After round 7, push only fixes for the remaining feedback and wait for CI to pass. Put any other changes in a separate PR.
 
 # Harness history
 * Identify compactions by their committed native records. Preserve a known position when a later snapshot cannot establish the index.
