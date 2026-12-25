@@ -16,6 +16,14 @@ Read [README.md](README.md).
 * Always write a comprehensive test suite covering the implementation alongside the implementation itself.
 * API-first workflow: spec, `make generate`, implementation, tests.
 * Run `make fix gofix check` after completing the implementation.
+* Pull requests:
+  * Make sure CI passes before merging.
+  * Request a review from `@OrpheusReview` on every PR.
+* PR reviews:
+  * Evaluate each comment and address constructive feedback.
+  * Wait for the review to finish before pushing changes. A new push resets the review.
+  * Reply to every comment, resolve each thread, then request another review.
+  * Aim for a review with no new comments. Limit each PR to 7 review rounds.
 
 # Harness history
 * Identify compactions by their committed native records. Preserve a known position when a later snapshot cannot establish the index.
