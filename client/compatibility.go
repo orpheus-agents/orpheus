@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -54,14 +55,15 @@ func exactSelection(res *http.Response, catalog, name string) (*selectionEntry, 
 	}
 	var page struct {
 		Items      []selectionEntry `json:"items"`
-		NextCursor *string          `json:"next_cursor"`
-		PrevCursor *string          `json:"prev_cursor"`
+		NextCursor jsontext.Value   `json:"next_cursor"`
+		PrevCursor jsontext.Value   `json:"prev_cursor"`
 	}
 	if err := json.UnmarshalRead(res.Body, &page); err != nil {
 		invalid.cause = err
 		return nil, invalid
 	}
-	if page.Items == nil || len(page.Items) > 1 || page.NextCursor != nil || page.PrevCursor != nil {
+	// Exact-name lookups must return a complete page with both cursors explicitly null.
+	if page.Items == nil || len(page.Items) > 1 || page.NextCursor.Kind() != jsontext.KindNull || page.PrevCursor.Kind() != jsontext.KindNull {
 		return nil, invalid
 	}
 	if len(page.Items) == 0 {

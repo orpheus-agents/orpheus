@@ -101,10 +101,10 @@ func TestMalformedTemplateHarnesses(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/api/v1/profiles" {
-					_, _ = fmt.Fprint(w, `{"items":[{"name":"fast","active":true,"account_active":true,"harness":"codex"}]}`)
+					_, _ = fmt.Fprint(w, `{"prev_cursor":null,"next_cursor":null,"items":[{"name":"fast","active":true,"account_active":true,"harness":"codex"}]}`)
 					return
 				}
-				_, _ = fmt.Fprintf(w, `{"items":[{"name":"base","active":true,"harnesses":%s}]}`, list)
+				_, _ = fmt.Fprintf(w, `{"prev_cursor":null,"next_cursor":null,"items":[{"name":"base","active":true,"harnesses":%s}]}`, list)
 			}))
 			defer server.Close()
 			c, err := client.NewClient(server.URL)
@@ -117,44 +117,6 @@ func TestMalformedTemplateHarnesses(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestMissingCatalogActivity(t *testing.T) {
-	for _, tc := range []struct{ catalog, field string }{
-		{"profiles", "active"}, {"profiles", "account_active"}, {"templates", "active"},
-	} {
-		for _, null := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/%s/null=%t", tc.catalog, tc.field, null), func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					item := map[string]any{"name": "fast", "active": true, "account_active": true, "harness": "codex"}
-					if r.URL.Path == "/api/v1/templates" {
-						item = map[string]any{"name": "base", "active": true, "harnesses": []string{"codex"}}
-					}
-					if r.URL.Path == "/api/v1/"+tc.catalog {
-						if null {
-							item[tc.field] = nil
-						} else {
-							delete(item, tc.field)
-						}
-					}
-					if err := json.MarshalWrite(w, map[string]any{"items": []any{item}}); err != nil {
-						t.Error(err)
-					}
-				}))
-				defer server.Close()
-				c, err := client.NewClient(server.URL)
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = c.ValidateProfileTemplate(t.Context(), "fast", "base")
-				failure, ok := errors.AsType[*client.CatalogResponseError](err)
-				if !ok || failure.Catalog != tc.catalog {
-					t.Fatal(err)
-				}
-			})
-		}
 	}
 }
 
@@ -186,7 +148,7 @@ type catalogTransport struct {
 }
 
 func (tr catalogTransport) Do(r *http.Request) (*http.Response, error) {
-	var body io.Reader = strings.NewReader(`{"items":[{"name":"fast","active":true,"account_active":true,"harness":"codex"}]}`)
+	var body io.Reader = strings.NewReader(`{"prev_cursor":null,"next_cursor":null,"items":[{"name":"fast","active":true,"account_active":true,"harness":"codex"}]}`)
 	if r.URL.Path == "/api/v1/"+tr.catalog {
 		body = strings.NewReader(`{"private":`)
 		if tr.cause != nil {
@@ -194,4 +156,66 @@ func (tr catalogTransport) Do(r *http.Request) (*http.Response, error) {
 		}
 	}
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+}
+
+func checkInvalidCatalog(t *testing.T, catalog string, change func(page, item map[string]any)) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		item := map[string]any{"name": "fast", "active": true, "account_active": true, "harness": "codex"}
+		if r.URL.Path == "/api/v1/templates" {
+			item = map[string]any{"name": "base", "active": true, "harnesses": []string{"codex"}}
+		}
+		page := map[string]any{"items": []any{item}, "next_cursor": nil, "prev_cursor": nil}
+		if r.URL.Path == "/api/v1/"+catalog {
+			change(page, item)
+		}
+		if err := json.MarshalWrite(w, page); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	c, err := client.NewClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.ValidateProfileTemplate(t.Context(), "fast", "base")
+	if failure, ok := errors.AsType[*client.CatalogResponseError](err); !ok || failure.Catalog != catalog {
+		t.Fatal(err)
+	}
+}
+
+func TestMissingCatalogActivity(t *testing.T) {
+	for _, tc := range []struct{ catalog, field string }{
+		{"profiles", "active"}, {"profiles", "account_active"}, {"templates", "active"},
+	} {
+		for _, null := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%s/null=%t", tc.catalog, tc.field, null), func(t *testing.T) {
+				checkInvalidCatalog(t, tc.catalog, func(_, item map[string]any) {
+					if null {
+						item[tc.field] = nil
+					} else {
+						delete(item, tc.field)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestIncompleteSelectionPage(t *testing.T) {
+	for _, catalog := range []string{"profiles", "templates"} {
+		for _, field := range []string{"next_cursor", "prev_cursor"} {
+			for _, empty := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/empty=%t", catalog, field, empty), func(t *testing.T) {
+					checkInvalidCatalog(t, catalog, func(page, _ map[string]any) {
+						delete(page, field)
+						if empty {
+							page["items"] = []any{}
+						}
+					})
+				})
+			}
+		}
+	}
 }
