@@ -27,7 +27,7 @@ func TestValidateProfileTemplate(t *testing.T) {
 		{"inactive profile", `{"name":"fast","active":false}`, template, client.ProfileInactive},
 		{"inactive account", `{"name":"fast","active":true,"account_active":false}`, template, client.AccountInactive},
 		{"missing template", profile, "", client.TemplateNotFound},
-		{"inactive template", profile, `{"name":"team/base:v1","active":false}`, client.TemplateInactive},
+		{"inactive template", profile, `{"name":"team/base:v1","active":false,"harnesses":["codex"]}`, client.TemplateInactive},
 		{"mismatch", other, template, client.IncompatibleHarness},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,5 +88,30 @@ func TestProfileTemplateLookupFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.Close()
+	}
+}
+
+func TestMalformedTemplateHarnesses(t *testing.T) {
+	for _, list := range []string{`null`, `[]`, `["unexpected"]`, `["unexpected","codex"]`, `["codex",null]`, `["codex","codex"]`, `["codex","opencode","codex"]`} {
+		t.Run(list, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/profiles" {
+					_, _ = fmt.Fprint(w, `{"items":[{"name":"fast","active":true,"account_active":true,"harness":"codex"}]}`)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"items":[{"name":"base","active":true,"harnesses":%s}]}`, list)
+			}))
+			defer server.Close()
+			c, err := client.NewClient(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.ValidateProfileTemplate(t.Context(), "fast", "base")
+			failure, ok := errors.AsType[*client.CatalogResponseError](err)
+			if !ok || failure.Catalog != "templates" {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -30,8 +30,16 @@ func TestTemplateHarnessesMigration(t *testing.T) {
 		}
 	}
 	for range 2 {
-		if _, err := m.UpTo(ctx, 49); err != nil {
-			t.Fatal(err)
+		for _, version := range []int64{49, 50, 51} {
+			if _, err := m.UpTo(ctx, version); err != nil {
+				t.Fatal(err)
+			}
+			var validated, required bool
+			if err := pool.QueryRow(ctx, `SELECT c.convalidated,a.attnotnull
+ FROM pg_constraint c JOIN pg_attribute a ON c.conrelid=a.attrelid
+ WHERE c.conrelid='templates'::regclass AND c.conname='templates_harnesses_check' AND a.attname='harnesses'`).Scan(&validated, &required); err != nil || validated != (version >= 50) || required != (version >= 51) {
+				t.Fatal(version, validated, required, err)
+			}
 		}
 		for name, want := range expected {
 			var got []string

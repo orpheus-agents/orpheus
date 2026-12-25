@@ -76,7 +76,7 @@ func TestTemplateHTTP(t *testing.T) {
 	externalRequest(t, server, "PATCH", path, `{"active":true,"active":false}`, "", 400)
 	externalRequest(t, server, "POST", "/api/v1/templates", `{"harnesses":["codex"],"template_name":"codex","active":null}`, "", 422)
 	externalRequest(t, server, "POST", "/api/v1/templates", `{"harnesses":["codex"],"template_name":"codex","tag":"`+uuid.NewString()+`"}`, "", 422)
-	for _, query := range []string{"harness=unknown", "harness=codex&harness=opencode", "limit=0", "limit=201", "active=bad", "name=", "name_contains=%20", "name=a&name_contains=a", "name=%00", "cursor=bad", "limit=1&limit=2"} {
+	for _, query := range []string{"harness=%ZZ", "harness=unknown", "harness=codex&harness=opencode", "limit=0", "limit=201", "active=bad", "name=", "name_contains=%20", "name=a&name_contains=a", "name=%00", "cursor=bad", "limit=1&limit=2"} {
 		externalRequest(t, server, "GET", "/api/v1/templates?"+query, "", "", 422)
 	}
 	externalRequest(t, server, "GET", "/api/v1/templates/not-a-uuid", "", "", 422)

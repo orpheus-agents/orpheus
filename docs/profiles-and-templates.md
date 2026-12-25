@@ -143,7 +143,7 @@ returns 422 `validation_error` with detail `incompatible_harness` at
 ### Upgrade an existing catalog
 
 Pause template registration until migrations and the API upgrade finish.
-Run `migrate up` and update Orpheus Web with the API. Migrations 47–49
+Run `migrate up` and update Orpheus Web with the API. Migrations 47–51
 populate active and inactive records once, matching substrings in
 `template_name` case-insensitively. The separate tag has no effect.
 

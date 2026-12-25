@@ -74,11 +74,16 @@ func (c *Client) ValidateProfileTemplate(ctx context.Context, profile, template 
 		return reject(TemplateNotFound)
 	}
 	t := tp.Items[0]
+	if len(t.Harnesses) == 0 || len(t.Harnesses) > 2 {
+		return &CatalogResponseError{"templates", templates.StatusCode()}
+	}
+	for i, h := range t.Harnesses {
+		if !ProfileHarness(h).Valid() || slices.Contains(t.Harnesses[:i], h) {
+			return &CatalogResponseError{"templates", templates.StatusCode()}
+		}
+	}
 	if !t.Active {
 		return reject(TemplateInactive)
-	}
-	if len(t.Harnesses) == 0 {
-		return &CatalogResponseError{"templates", templates.StatusCode()}
 	}
 	if !slices.Contains(t.Harnesses, string(p.Harness)) {
 		failure := reject(IncompatibleHarness)
