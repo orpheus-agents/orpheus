@@ -142,8 +142,9 @@ returns 422 `validation_error` with detail `incompatible_harness` at
 
 ### Upgrade an existing catalog
 
-Pause template registration and new session requests from all clients,
-including running connectors. Keep catalog access available to operators.
+Pause template writes and new session requests from all clients, including
+running connectors. Let in-flight writes finish. Keep catalog access available
+to operators.
 Run `migrate up` and upgrade all API replicas and Orpheus Web. Migrations 47–51
 populate active and inactive records once, matching substrings in
 `template_name` case-insensitively. The separate tag has no effect.
@@ -160,7 +161,7 @@ neutral or misleading names. Correct discrepancies in Web or with
 `PATCH /api/v1/templates/{id}`. For an OpenCode-only image, send
 `{"harnesses":["opencode"]}`.
 
-Resume registration and new session requests once all API replicas run the
+Resume template writes and new session requests once all API replicas run the
 new version and the catalog is verified. New registrations always require
 an explicit list.
 

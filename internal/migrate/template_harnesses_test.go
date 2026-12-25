@@ -3,9 +3,11 @@
 package migrate_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/orpheus-agents/orpheus/internal/migrate"
 	"github.com/orpheus-agents/orpheus/internal/testutil"
@@ -30,9 +32,18 @@ func TestTemplateHarnessesMigration(t *testing.T) {
 		}
 	}
 	for range 2 {
-		for _, version := range []int64{49, 50, 51} {
+		for _, version := range []int64{48, 49, 50, 51} {
 			if _, err := m.UpTo(ctx, version); err != nil {
 				t.Fatal(err)
+			}
+			// Even an in-flight registration from the old API cannot leave a
+			// NULL row behind once the backfill starts.
+			if version <= 49 {
+				_, err := pool.Exec(ctx, `INSERT INTO templates (id,template_name,agentbox_template_id)
+ VALUES(gen_random_uuid(),'late-codex','late-codex')`)
+				if e, ok := errors.AsType[*pgconn.PgError](err); !ok || e.ConstraintName != "templates_harnesses_check" {
+					t.Fatalf("legacy insert at version %d: %v", version, err)
+				}
 			}
 			var validated, required bool
 			if err := pool.QueryRow(ctx, `SELECT c.convalidated,a.attnotnull
