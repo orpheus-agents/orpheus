@@ -48,7 +48,7 @@ func (a *templateAudit) setFields(raw []byte) {
 	if json.Unmarshal(raw, &fields) != nil {
 		return
 	}
-	for _, name := range []string{"template_name", "tag", "description", "active"} {
+	for _, name := range []string{"template_name", "tag", "harnesses", "description", "active"} {
 		if _, ok := fields[name]; ok {
 			a.fields = append(a.fields, name)
 		}

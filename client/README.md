@@ -118,3 +118,17 @@ on the envelope. Upsert the latest version by object ID and order rows by this
 key in ascending bytewise order. This also orders tools such as Codex web search
 and compactions. A later update can change the key when the harness supplies a
 position. Use the event cursor for replay and the page cursor for pagination.
+
+## Validate a profile and template
+
+Before accepting a workflow, call
+`err := api.ValidateProfileTemplate(ctx, profileName, templateName)` on a
+`*client.Client` created with `client.NewClient`. This checks the exact profile,
+account activity, exact template and harness support through two catalog reads.
+Use `errors.AsType[*client.ProfileTemplateError](err)` to identify a rejected
+selection and inspect its `Code`. A failed lookup does not establish a mismatch.
+`*client.CatalogResponseError` includes the catalog and HTTP status for unexpected
+responses. Transport and decoding errors retain their causes.
+
+The result describes the catalog at lookup time. Session creation checks the
+selection again under database locks.

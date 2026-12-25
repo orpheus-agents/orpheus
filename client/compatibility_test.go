@@ -1,0 +1,92 @@
+package client_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/orpheus-agents/orpheus/client"
+)
+
+func TestValidateProfileTemplate(t *testing.T) {
+	const profile = `{"name":"fast","active":true,"account_active":true,"harness":"codex"}`
+	const other = `{"name":"fast","active":true,"account_active":true,"harness":"opencode"}`
+	const template = `{"name":"team/base:v1","active":true,"harnesses":["codex"]}`
+	const both = `{"name":"team/base:v1","active":true,"harnesses":["opencode","codex"]}`
+	for _, tc := range []struct {
+		name, profile, template string
+		code                    client.ErrorDetailCode
+	}{
+		{"compatible", profile, template, ""},
+		{"universal codex", profile, both, ""},
+		{"universal opencode", other, both, ""},
+		{"missing profile", "", template, client.ProfileNotFound},
+		{"inactive profile", `{"name":"fast","active":false}`, template, client.ProfileInactive},
+		{"inactive account", `{"name":"fast","active":true,"account_active":false}`, template, client.AccountInactive},
+		{"missing template", profile, "", client.TemplateNotFound},
+		{"inactive template", profile, `{"name":"team/base:v1","active":false}`, client.TemplateInactive},
+		{"mismatch", other, template, client.IncompatibleHarness},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				item := tc.profile
+				switch r.URL.RequestURI() {
+				case "/api/v1/profiles?name=fast":
+				case "/api/v1/templates?name=team%2Fbase%3Av1":
+					item = tc.template
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+				_, _ = fmt.Fprintf(w, `{"items":[%s],"next_cursor":null,"prev_cursor":null}`, item)
+			}))
+			defer server.Close()
+			c, err := client.NewClient(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.ValidateProfileTemplate(t.Context(), "fast", "team/base:v1")
+			if tc.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			e, ok := errors.AsType[*client.ProfileTemplateError](err)
+			if !ok || e.Code != tc.code || e.Profile != "fast" || e.Template != "team/base:v1" || e.Error() == "" {
+				t.Fatal(err)
+			}
+			if e.Code == client.IncompatibleHarness && e.Harness != client.ProfileHarnessOpencode {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestProfileTemplateLookupFailure(t *testing.T) {
+	for _, status := range []int{200, 401, 503} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, `{}`)
+		}))
+		c, err := client.NewClient(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.ValidateProfileTemplate(t.Context(), "fast", "base")
+		failure, ok := errors.AsType[*client.CatalogResponseError](err)
+		if !ok || failure.StatusCode != status {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := c.ValidateProfileTemplate(ctx, "fast", "base"); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		server.Close()
+	}
+}

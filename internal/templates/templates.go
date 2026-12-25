@@ -12,6 +12,7 @@ import (
 )
 
 type Template struct {
+	Harnesses    []string  `json:"harnesses"`
 	ID           uuid.UUID `json:"id"`
 	Name         string    `json:"name"`
 	TemplateName string    `json:"template_name"`
@@ -21,6 +22,7 @@ type Template struct {
 }
 
 type Input struct {
+	Harnesses    []string
 	TemplateName string
 	Tag          *string
 	Description  *string
@@ -28,12 +30,14 @@ type Input struct {
 }
 
 type Patch struct {
+	Harnesses      []string
 	Active         *bool
 	Description    *string
 	SetDescription bool
 }
 
 type Filter struct {
+	Harness      *string
 	Active       *bool
 	Name         *string
 	NameContains *string
@@ -58,7 +62,20 @@ func Invalid(location, field, code, message string) *session.APIError {
 	return err
 }
 
+func validHarness(h string) bool { return h == "codex" || h == "opencode" }
+
+func validateHarnesses(values []string) error {
+	if len(values) < 1 || len(values) > 2 || !validHarness(values[0]) ||
+		len(values) == 2 && (!validHarness(values[1]) || values[0] == values[1]) {
+		return Invalid("body", "harnesses", "invalid_value", "Choose codex, opencode or both without duplicates.")
+	}
+	return nil
+}
+
 func Normalize(in Input) (Input, error) {
+	if err := validateHarnesses(in.Harnesses); err != nil {
+		return in, err
+	}
 	in.TemplateName = strings.ToLower(in.TemplateName)
 	if len(in.TemplateName) > 255 || !namePattern.MatchString(in.TemplateName) {
 		return in, Invalid("body", "template_name", "invalid_value", "Use an AgentBox alias, optionally prefixed by its team slug.")
@@ -93,10 +110,17 @@ func ParsePatch(raw []byte) (Patch, error) {
 	var fields map[string]json.RawMessage
 	var out Patch
 	if json.Unmarshal(raw, &fields) != nil || len(fields) == 0 {
-		return out, Invalid("body", "", "invalid_value", "Provide active or description.")
+		return out, Invalid("body", "", "invalid_value", "Provide harnesses, active or description.")
 	}
 	for key, value := range fields {
 		switch key {
+		case "harnesses":
+			if json.Unmarshal(value, &out.Harnesses) != nil {
+				return out, Invalid("body", key, "invalid_type", "Harnesses must be an array of strings.")
+			}
+			if err := validateHarnesses(out.Harnesses); err != nil {
+				return out, err
+			}
 		case "active":
 			if json.Unmarshal(value, &out.Active) != nil || out.Active == nil {
 				return out, Invalid("body", key, "invalid_type", "Active must be a boolean.")
@@ -112,13 +136,16 @@ func ParsePatch(raw []byte) (Patch, error) {
 				return out, err
 			}
 		default:
-			return out, Invalid("body", key, "unknown_field", "Only active and description can be changed.")
+			return out, Invalid("body", key, "unknown_field", "Only harnesses, active and description can be changed.")
 		}
 	}
 	return out, nil
 }
 
 func (f Filter) Validate() error {
+	if f.Harness != nil && !validHarness(*f.Harness) {
+		return Invalid("query", "harness", "invalid_value", "Choose codex or opencode.")
+	}
 	if f.Name != nil && f.NameContains != nil {
 		return Invalid("query", "name_contains", "invalid_value", "name and name_contains cannot be combined.")
 	}

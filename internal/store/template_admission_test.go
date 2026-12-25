@@ -18,10 +18,14 @@ import (
 
 func requireTemplateFailure(t *testing.T, err error, code string) {
 	t.Helper()
+	kind := "unknown_template"
+	if code == "incompatible_harness" {
+		kind = "validation_error"
+	}
 	failure, ok := errors.AsType[*session.APIError](err)
 	want := []session.Detail{{Path: []any{"body", "configuration", "sandbox", "template"}, Code: code}}
-	if !ok || failure.Status != 422 || failure.Problem.Code != "unknown_template" || !reflect.DeepEqual(failure.Problem.Details, want) {
-		t.Fatalf("want unknown_template/%s, got %v", code, err)
+	if !ok || failure.Status != 422 || failure.Problem.Code != kind || !reflect.DeepEqual(failure.Problem.Details, want) {
+		t.Fatalf("want %s/%s, got %v", kind, code, err)
 	}
 }
 
@@ -104,6 +108,7 @@ func waitForTemplateBlock(t *testing.T, s *Store, blocker uint32, query string) 
 
 func TestTemplateAdmissionSerializesCatalogChanges(t *testing.T) {
 	for _, mutation := range []struct{ name, query, code string }{
+		{"change harness", "UPDATE templates SET harnesses=ARRAY['opencode'] WHERE name='codex'", "incompatible_harness"},
 		{"deactivate", "UPDATE templates SET active=false WHERE name='codex'", "template_inactive"},
 		{"delete", "DELETE FROM templates WHERE name='codex'", "template_not_found"},
 	} {
@@ -174,7 +179,7 @@ func TestTemplateAdmissionUsesSharedRowLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Rollback(context.Background()) }()
-	if err := validateTemplateForAdmission(t.Context(), first, "codex"); err != nil {
+	if err := validateTemplateForAdmission(t.Context(), first, "codex", "default", "codex"); err != nil {
 		t.Fatal(err)
 	}
 	second, err := s.Pool.Begin(t.Context())
@@ -185,7 +190,35 @@ func TestTemplateAdmissionUsesSharedRowLock(t *testing.T) {
 	if _, err := second.Exec(t.Context(), "SET LOCAL lock_timeout = '1s'"); err != nil {
 		t.Fatal(err)
 	}
-	if err := validateTemplateForAdmission(t.Context(), second, "codex"); err != nil {
+	if err := validateTemplateForAdmission(t.Context(), second, "codex", "default", "codex"); err != nil {
 		t.Fatal("admission row locks conflict", err)
+	}
+}
+
+func TestHarnessChangeOnlyAffectsNewSessions(t *testing.T) {
+	ctx := t.Context()
+	s := fixture(t)
+	req := request()
+	first, err := s.Accept(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE templates SET harnesses=ARRAY['opencode']`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Accept(ctx, request())
+	requireTemplateFailure(t, err, "incompatible_harness")
+	var count int
+	if err := s.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM sessions)+(SELECT count(*) FROM runs)`).Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+	if got, err := s.Accept(ctx, req); err != nil || got != first {
+		t.Fatal(got, err)
+	}
+	if _, err := s.Cancel(ctx, first.SessionID, first.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Accept(ctx, Admission{SessionID: first.SessionID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "continue"}}}); err != nil {
+		t.Fatal(err)
 	}
 }

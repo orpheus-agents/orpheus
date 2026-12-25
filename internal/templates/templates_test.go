@@ -8,27 +8,27 @@ import (
 )
 
 func TestNormalize(t *testing.T) {
-	in, err := Normalize(Input{TemplateName: "TEAM/My_Template", Tag: new("V1.2"), Description: new(" \t\n\u00a0"), Active: true})
+	in, err := Normalize(Input{Harnesses: []string{"codex"}, TemplateName: "TEAM/My_Template", Tag: new("V1.2"), Description: new(" \t\n\u00a0"), Active: true})
 	if err != nil || in.TemplateName != "team/my_template" || *in.Tag != "v1.2" || in.Description != nil || !in.Active {
 		t.Fatal(in, err)
 	}
 	for _, name := range []string{"", "a/b/c", " name", "name:tag", "шаблон", strings.Repeat("a", 256)} {
-		if _, err := Normalize(Input{TemplateName: name}); err == nil {
+		if _, err := Normalize(Input{Harnesses: []string{"codex"}, TemplateName: name}); err == nil {
 			t.Fatalf("accepted name %q", name)
 		}
 	}
 	for _, tag := range []string{"", "tag:1", "a/b", " tag", uuid.NewString(), strings.Repeat("t", 129)} {
-		if _, err := Normalize(Input{TemplateName: "ok", Tag: &tag}); err == nil {
+		if _, err := Normalize(Input{Harnesses: []string{"codex"}, TemplateName: "ok", Tag: &tag}); err == nil {
 			t.Fatalf("accepted tag %q", tag)
 		}
 	}
 	for _, description := range []string{"\x00", strings.Repeat("я", 4097), string([]byte{0xff})} {
-		if _, err := Normalize(Input{TemplateName: "ok", Description: &description}); err == nil {
+		if _, err := Normalize(Input{Harnesses: []string{"codex"}, TemplateName: "ok", Description: &description}); err == nil {
 			t.Fatal("invalid description accepted")
 		}
 	}
 	text := "  " + strings.Repeat("я", 4092) + "  "
-	in, err = Normalize(Input{TemplateName: "ok", Description: &text})
+	in, err = Normalize(Input{Harnesses: []string{"codex"}, TemplateName: "ok", Description: &text})
 	if err != nil || *in.Description != text || in.Tag != nil {
 		t.Fatal(in, err)
 	}

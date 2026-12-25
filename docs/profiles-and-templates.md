@@ -104,8 +104,7 @@ change accepted sessions. Continuation and idempotent replay do not revalidate
 the profile. An account's current credentials are used when a harness is launched
 or repaired; replacing credentials does not relogin an already-running process.
 
-Both catalogs use the list parameters and bidirectional cursors described below
-for templates. Profiles additionally accept `available=true|false`, including
+Both catalogs support the activity, name and pagination parameters described below for templates. Profiles additionally accept `available=true|false`, including
 account activity. Resolve selected names using exact `name` lookup without an
 activity filter. Account lists are ordered by `(name, id)` because names may repeat.
 
@@ -130,23 +129,54 @@ and idempotent replays do not read the catalog again. Disabling or deleting a
 record does not cancel queued work, change snapshots or affect existing
 sandboxes. Description changes do not affect execution either.
 
+### Harness support
+
+Set `harnesses` on every new template. Choose `["codex"]`, `["opencode"]` or
+both in either order. PATCH replaces the entire list when supplied. Omit it
+to keep the current selection. The image owner verifies installed harnesses
+and provider configuration. Registration only checks the alias and tag.
+
+The template must support the harness of the profile's account. A mismatch
+returns 422 `validation_error` with detail `incompatible_harness` at
+`body.configuration.sandbox.template` before any session or run is created.
+
+### Upgrade an existing catalog
+
+Pause template registration until migrations and the API upgrade finish.
+Run `migrate up` and update Orpheus Web with the API. Migrations 47–49
+populate active and inactive records once, matching substrings in
+`template_name` case-insensitively. The separate tag has no effect.
+
+| Name contains | Assigned harnesses |
+| --- | --- |
+| Only codex | codex |
+| Only opencode | opencode |
+| Both or neither | codex and opencode |
+
+Check each record against the image, especially neutral names. Correct
+the list in Web or with PATCH before starting clients that validate workflows.
+For example, send `{"harnesses":["opencode"]}` to a template that only
+supports OpenCode. New registrations always require an explicit list.
+
 When upgrading from a TOML catalog, register the required names before switching
 versions. Remove the obsolete `[templates]` section from the new configuration;
 the strict TOML parser rejects it. Coordinate the new binary and configuration
 for both API and worker. Keep the credential store settings in TOML.
+
+### Catalog API
 
 | Request | Result |
 | --- | --- |
 | `GET /api/v1/templates` | One page, ordered by stored name |
 | `GET /api/v1/templates/{id}` | One record by its Orpheus UUID |
 | `POST /api/v1/templates` | Verify in AgentBox and create a record (201) |
-| `PATCH /api/v1/templates/{id}` | Change description and/or active state |
+| `PATCH /api/v1/templates/{id}` | Replace harnesses, change description or toggle activity |
 | `DELETE /api/v1/templates/{id}` | Delete only the catalog record (204) |
 
 Create example:
 
 ```json
-{"template_name":"team/orpheus-codex","tag":"v1","description":"Codex sandbox","active":true}
+{"template_name":"team/orpheus-codex","harnesses":["codex"],"tag":"v1","description":"Codex sandbox","active":true}
 ```
 
 Names accept a short alias or `team/alias`; supply the optional tag separately.
@@ -164,15 +194,16 @@ A missing/invalid key or unavailable AgentBox returns 503. Reads, updates and
 deletes do not contact AgentBox.
 
 Records contain `id`, `name` (`template_name[:tag]`), `template_name`, nullable
-`tag` and `description`, and `active`. The provider ID is internal. Active defaults
+`tag` and `description`, `harnesses` and `active`. The provider ID is internal. Active defaults
 to true in the API and database. Duplicate names or provider ID/tag pairs return
-409, including inactive records. PATCH permits only `active` and `description`;
-empty or unknown-field patches and `active: null` return 422. Null, empty and
+409, including inactive records. PATCH accepts `harnesses`, `active` and `description`.
+Empty or unknown-field patches and `active: null` return 422. Null, empty and
 whitespace-only descriptions clear the value. Missing records return 404;
 malformed UUIDs return 422.
 
 List parameters:
 
+- `harness=codex|opencode`: only templates that support the specified harness.
 - `active=true|false`: omit for both states.
 - `name`: exact stored name, case-sensitive, including any team slug and tag.
 - `name_contains`: literal case-insensitive substring; `%`, `_` and `\` are literals.
